@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/state",
+    "crates/platform",
+    "crates/rekordbox",
+    "crates/djay",
+    "crates/usb",
+    "crates/usb-onelibrary",
+    "crates/usb-device",
+    "crates/cli",
+    "crates/bridge",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["TwoLibrary contributors"]
+repository = "https://github.com/palermostest25/TwoLibrary"
+publish = false
+
+[workspace.dependencies]
+twolibrary-core = { path = "crates/core" }
+twolibrary-state = { path = "crates/state" }
+twolibrary-platform = { path = "crates/platform" }
+twolibrary-rekordbox = { path = "crates/rekordbox" }
+twolibrary-djay = { path = "crates/djay" }
+twolibrary-usb = { path = "crates/usb" }
+twolibrary-usb-onelibrary = { path = "crates/usb-onelibrary" }
+twolibrary-usb-device = { path = "crates/usb-device" }
+
+# SQLite with SQLCipher. One SQLite build serves plain and encrypted files.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "backup", "blob"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+hex = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tempfile = "3"
+proptest = "1"
+quick-xml = "0.42"
+percent-encoding = "2"
+unicode-normalization = "0.1"
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+dirs = "7"
+fs4 = "1.1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+notify = "9"
+clap = { version = "4", features = ["derive"] }
+rekordcrate = { git = "https://github.com/Holzhaus/rekordcrate", rev = "82a6077bda95b072186aa551af27e2135217a30d", default-features = false }
+binrw = "0.15"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
