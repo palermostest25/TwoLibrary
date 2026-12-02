@@ -1272,6 +1272,19 @@ dependencies = [
 [[package]]
 name = "twolibrary-rekordbox"
 version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tracing",
+ "twolibrary-core",
+ "twolibrary-platform",
+ "uuid",
+]
 
 [[package]]
 name = "twolibrary-state"
