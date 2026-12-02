@@ -1,8 +1,29 @@
 [package]
 name = "twolibrary-cli"
+description = "twolibrary command-line tool: doctor, scan, sync plan/apply, USB inspect/plan/apply/verify"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "twolibrary"
+path = "src/main.rs"
+
 [dependencies]
+twolibrary-app.workspace = true
+twolibrary-core.workspace = true
+twolibrary-platform.workspace = true
+twolibrary-usb.workspace = true
+twolibrary-usb-device.workspace = true
+twolibrary-state.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+twolibrary-usb.workspace = true

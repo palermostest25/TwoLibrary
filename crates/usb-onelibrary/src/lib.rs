@@ -13,7 +13,7 @@ pub mod reader;
 pub mod schema;
 pub mod synth;
 
-pub use reader::{read, OneLibrary, OlPlaylist, OlTrack, ReadError};
+pub use reader::{read, OlPlaylist, OlTrack, OneLibrary, ReadError};
 
 /// File name inside `PIONEER/rekordbox/`.
 pub const DB_FILE: &str = "exportLibrary.db";

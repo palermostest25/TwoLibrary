@@ -19,7 +19,9 @@
 use crate::fsio::{atomic_write, available_space, sha256_file};
 use crate::lock::ExclusiveLock;
 use crate::process::{DjApp, ProcessProbe};
-use crate::sqlite::{copy_db_set, open_read_only, open_read_write, quick_check, DbError, DbFileSet, Passphrase};
+use crate::sqlite::{
+    copy_db_set, open_read_only, open_read_write, quick_check, DbError, DbFileSet, Passphrase,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -97,7 +99,10 @@ fn ensure_closed(probe: &dyn ProcessProbe, app: DjApp) -> Result<(), TxnError> {
 /// Logical digest of a database: every table's rows in primary-key order,
 /// optionally skipping rows the caller is allowed to change. Independent of
 /// page layout, WAL state and free pages.
-pub fn logical_digest(conn: &Connection, skip: &dyn Fn(&str, &[rusqlite::types::Value]) -> bool) -> Result<String, TxnError> {
+pub fn logical_digest(
+    conn: &Connection,
+    skip: &dyn Fn(&str, &[rusqlite::types::Value]) -> bool,
+) -> Result<String, TxnError> {
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
         .query_map([], |r| r.get(0))?
@@ -115,7 +120,9 @@ pub fn logical_digest(conn: &Connection, skip: &dyn Fn(&str, &[rusqlite::types::
         let n = st.column_count();
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            let vals: Vec<rusqlite::types::Value> = (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<_, _>>()?;
+            let vals: Vec<rusqlite::types::Value> = (0..n)
+                .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                .collect::<Result<_, _>>()?;
             if skip(&t, &vals) {
                 continue;
             }
@@ -177,7 +184,10 @@ where
     if jpath.exists() {
         return Err(TxnError::PendingJournal(jpath));
     }
-    let lock_path = ctx.journal_dir.join(format!("{}.lock", jpath.file_stem().unwrap().to_string_lossy()));
+    let lock_path = ctx.journal_dir.join(format!(
+        "{}.lock",
+        jpath.file_stem().unwrap().to_string_lossy()
+    ));
     let _lock = ExclusiveLock::try_acquire(&lock_path)?.ok_or(TxnError::Locked)?;
 
     // Backup (byte-exact; the app is closed so the set is stable).
@@ -191,7 +201,14 @@ where
     if avail < need {
         return Err(TxnError::Space { need, avail });
     }
-    let stamp = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), ctx.plan_id);
+    let stamp = format!(
+        "{}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        ctx.plan_id
+    );
     let backup = copy_db_set(ctx.db_path, &ctx.backup_root.join(stamp), 3)?;
     {
         let b = open_read_only(&backup.db_path(), ctx.key)?;
@@ -242,7 +259,9 @@ where
     let ro = open_read_only(ctx.db_path, ctx.key)?;
     quick_check(&ro)?;
     if logical_digest(&ro, &|_, _| false)? != post {
-        return Err(TxnError::Verify("database read back differently after commit".into()));
+        return Err(TxnError::Verify(
+            "database read back differently after commit".into(),
+        ));
     }
     verify_after(&ro)?;
     drop(ro);
@@ -260,12 +279,20 @@ pub enum TxnRecovery {
     /// The live database equals the pre-state: nothing was applied.
     NotApplied,
     /// Neither. Writes stay blocked until the user restores the backup.
-    Uncertain { backup: PathBuf },
+    Uncertain {
+        backup: PathBuf,
+    },
 }
 
-pub fn recover_journal(journal_dir: &Path, db: &Path, key: Option<&Passphrase>) -> Result<TxnRecovery, TxnError> {
+pub fn recover_journal(
+    journal_dir: &Path,
+    db: &Path,
+    key: Option<&Passphrase>,
+) -> Result<TxnRecovery, TxnError> {
     let jpath = journal_path(journal_dir, db);
-    let Some(j) = pending_journal(journal_dir, db) else { return Ok(TxnRecovery::None) };
+    let Some(j) = pending_journal(journal_dir, db) else {
+        return Ok(TxnRecovery::None);
+    };
     let conn = open_read_only(db, key)?;
     let now = logical_digest(&conn, &|_, _| false)?;
     drop(conn);
@@ -276,26 +303,42 @@ pub fn recover_journal(journal_dir: &Path, db: &Path, key: Option<&Passphrase>) 
         std::fs::remove_file(&jpath)?;
         Ok(TxnRecovery::NotApplied)
     } else {
-        Ok(TxnRecovery::Uncertain { backup: j.backup.dir.clone() })
+        Ok(TxnRecovery::Uncertain {
+            backup: j.backup.dir.clone(),
+        })
     }
 }
 
 /// Restore a backup over the live database. The caller must have the user's
 /// explicit confirmation; the application must be closed. A safety copy of
 /// the current files is taken first.
-pub fn restore_backup(app: DjApp, probe: &dyn ProcessProbe, db: &Path, backup: &DbFileSet, safety_dir: &Path) -> Result<DbFileSet, TxnError> {
+pub fn restore_backup(
+    app: DjApp,
+    probe: &dyn ProcessProbe,
+    db: &Path,
+    backup: &DbFileSet,
+    safety_dir: &Path,
+) -> Result<DbFileSet, TxnError> {
     ensure_closed(probe, app)?;
     for f in &backup.files {
         let p = backup.dir.join(&f.name);
         if sha256_file(&p)? != f.sha256 {
-            return Err(TxnError::Verify(format!("backup file {} does not match its recorded hash", f.name)));
+            return Err(TxnError::Verify(format!(
+                "backup file {} does not match its recorded hash",
+                f.name
+            )));
         }
     }
     let safety = copy_db_set(db, safety_dir, 3)?;
     let dir = db.parent().unwrap();
     for s in ["-wal", "-shm"] {
         let p = crate::fsio::with_suffix(db, s);
-        if p.exists() && !backup.files.iter().any(|f| p.file_name().unwrap().to_string_lossy() == f.name) {
+        if p.exists()
+            && !backup
+                .files
+                .iter()
+                .any(|f| p.file_name().unwrap().to_string_lossy() == f.name)
+        {
             std::fs::remove_file(p)?;
         }
     }
@@ -303,7 +346,15 @@ pub fn restore_backup(app: DjApp, probe: &dyn ProcessProbe, db: &Path, backup: &
         let tmp = dir.join(format!(".{}.twolibrary-restore", f.name));
         let _ = std::fs::remove_file(&tmp);
         crate::fsio::copy_synced(&backup.dir.join(&f.name), &tmp)?;
-        let target = if f.name == backup.db_name { db.to_path_buf() } else { dir.join(f.name.replacen(&backup.db_name, &db.file_name().unwrap().to_string_lossy(), 1)) };
+        let target = if f.name == backup.db_name {
+            db.to_path_buf()
+        } else {
+            dir.join(f.name.replacen(
+                &backup.db_name,
+                &db.file_name().unwrap().to_string_lossy(),
+                1,
+            ))
+        };
         std::fs::rename(&tmp, target)?;
     }
     crate::fsio::fsync_dir(dir)?;
@@ -339,8 +390,13 @@ mod tests {
     #[test]
     fn write_commits_and_backs_up() {
         let (d, db) = setup();
-        let probe = FixedProbe { rekordbox: Ok(false), djay: Ok(false) };
-        let skip = |t: &str, v: &[rusqlite::types::Value]| t == "t" && v[0] == rusqlite::types::Value::Integer(1);
+        let probe = FixedProbe {
+            rekordbox: Ok(false),
+            djay: Ok(false),
+        };
+        let skip = |t: &str, v: &[rusqlite::types::Value]| {
+            t == "t" && v[0] == rusqlite::types::Value::Integer(1)
+        };
         let j = guarded_write(
             &ctx(d.path(), &db, &probe),
             &skip,
@@ -360,7 +416,9 @@ mod tests {
         .unwrap();
         assert!(j.backup.db_path().exists());
         let b = open_read_only(&j.backup.db_path(), None).unwrap();
-        let v: String = b.query_row("SELECT v FROM t WHERE id=1", [], |r| r.get(0)).unwrap();
+        let v: String = b
+            .query_row("SELECT v FROM t WHERE id=1", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, "a");
         assert!(pending_journal(d.path(), &db).is_none());
     }
@@ -368,24 +426,53 @@ mod tests {
     #[test]
     fn unrelated_change_rolls_back() {
         let (d, db) = setup();
-        let probe = FixedProbe { rekordbox: Ok(false), djay: Ok(false) };
-        let skip = |t: &str, v: &[rusqlite::types::Value]| t == "t" && v[0] == rusqlite::types::Value::Integer(1);
-        let r = guarded_write(&ctx(d.path(), &db, &probe), &skip, |c| {
-            c.execute("UPDATE t SET v='z' WHERE id=2", [])?;
-            Ok(())
-        }, |_| Ok(()));
+        let probe = FixedProbe {
+            rekordbox: Ok(false),
+            djay: Ok(false),
+        };
+        let skip = |t: &str, v: &[rusqlite::types::Value]| {
+            t == "t" && v[0] == rusqlite::types::Value::Integer(1)
+        };
+        let r = guarded_write(
+            &ctx(d.path(), &db, &probe),
+            &skip,
+            |c| {
+                c.execute("UPDATE t SET v='z' WHERE id=2", [])?;
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         assert!(matches!(r, Err(TxnError::UnrelatedChanged)));
         let c = open_read_only(&db, None).unwrap();
-        let v: String = c.query_row("SELECT v FROM t WHERE id=2", [], |r| r.get(0)).unwrap();
+        let v: String = c
+            .query_row("SELECT v FROM t WHERE id=2", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, "b");
     }
 
     #[test]
     fn running_or_unknown_app_blocks() {
         let (d, db) = setup();
-        for probe in [FixedProbe { rekordbox: Ok(false), djay: Ok(true) }, FixedProbe { rekordbox: Ok(false), djay: Err("denied".into()) }] {
-            let r = guarded_write(&ctx(d.path(), &db, &probe), &|_, _| true, |_| Ok(()), |_| Ok(()));
-            assert!(matches!(r, Err(TxnError::AppRunning(_)) | Err(TxnError::ProbeFailed(..))));
+        for probe in [
+            FixedProbe {
+                rekordbox: Ok(false),
+                djay: Ok(true),
+            },
+            FixedProbe {
+                rekordbox: Ok(false),
+                djay: Err("denied".into()),
+            },
+        ] {
+            let r = guarded_write(
+                &ctx(d.path(), &db, &probe),
+                &|_, _| true,
+                |_| Ok(()),
+                |_| Ok(()),
+            );
+            assert!(matches!(
+                r,
+                Err(TxnError::AppRunning(_)) | Err(TxnError::ProbeFailed(..))
+            ));
         }
     }
 
@@ -406,15 +493,37 @@ mod tests {
             post_logical: Some("x".into()),
             ops: vec![],
         };
-        atomic_write(&journal_path(d.path(), &db), &serde_json::to_vec(&j).unwrap()).unwrap();
-        assert_eq!(recover_journal(d.path(), &db, None).unwrap(), TxnRecovery::NotApplied);
-        atomic_write(&journal_path(d.path(), &db), &serde_json::to_vec(&j).unwrap()).unwrap();
-        Connection::open(&db).unwrap().execute("UPDATE t SET v='q'", []).unwrap();
-        assert!(matches!(recover_journal(d.path(), &db, None).unwrap(), TxnRecovery::Uncertain { .. }));
-        let probe = FixedProbe { rekordbox: Ok(false), djay: Ok(false) };
+        atomic_write(
+            &journal_path(d.path(), &db),
+            &serde_json::to_vec(&j).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            recover_journal(d.path(), &db, None).unwrap(),
+            TxnRecovery::NotApplied
+        );
+        atomic_write(
+            &journal_path(d.path(), &db),
+            &serde_json::to_vec(&j).unwrap(),
+        )
+        .unwrap();
+        Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE t SET v='q'", [])
+            .unwrap();
+        assert!(matches!(
+            recover_journal(d.path(), &db, None).unwrap(),
+            TxnRecovery::Uncertain { .. }
+        ));
+        let probe = FixedProbe {
+            rekordbox: Ok(false),
+            djay: Ok(false),
+        };
         restore_backup(DjApp::Djay, &probe, &db, &backup, &d.path().join("safety")).unwrap();
         let c = open_read_only(&db, None).unwrap();
-        let v: String = c.query_row("SELECT v FROM t WHERE id=1", [], |r| r.get(0)).unwrap();
+        let v: String = c
+            .query_row("SELECT v FROM t WHERE id=1", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, "a");
     }
 }

@@ -79,7 +79,8 @@ fn mtime_ns(p: &Path) -> i128 {
 }
 
 fn resolve(stick: &Stick, device_path: &str) -> Result<(String, PathBuf), String> {
-    let rel = safe_relative(device_path).ok_or_else(|| format!("unsafe or empty path {device_path:?}"))?;
+    let rel = safe_relative(device_path)
+        .ok_or_else(|| format!("unsafe or empty path {device_path:?}"))?;
     let p = contained(&stick.root, &rel).map_err(|e| e.to_string())?;
     Ok((rel, p))
 }
@@ -107,7 +108,11 @@ pub fn build(
     let mut ext_only_cues = 0usize;
 
     for t in ol.tracks.values() {
-        let skip = |reason: String| SkippedTrack { content_id: t.content_id, title: t.title.clone(), reason };
+        let skip = |reason: String| SkippedTrack {
+            content_id: t.content_id,
+            title: t.title.clone(),
+            reason,
+        };
         let (audio_rel, audio) = match resolve(stick, &t.path) {
             Ok(x) => x,
             Err(e) => {
@@ -118,9 +123,16 @@ pub fn build(
         match std::fs::symlink_metadata(&audio) {
             Ok(m) if m.file_type().is_file() => {
                 if t.file_size != 0 && m.len() != t.file_size {
-                    warnings.push(format!("{:?}: file size on the stick ({}) differs from the database ({})", t.title, m.len(), t.file_size));
+                    warnings.push(format!(
+                        "{:?}: file size on the stick ({}) differs from the database ({})",
+                        t.title,
+                        m.len(),
+                        t.file_size
+                    ));
                 }
-                reused.audio.insert(audio_rel.clone(), (m.len(), mtime_ns(&audio)));
+                reused
+                    .audio
+                    .insert(audio_rel.clone(), (m.len(), mtime_ns(&audio)));
             }
             _ => {
                 skipped.push(skip(format!("audio file missing: {}", t.path)));
@@ -130,10 +142,16 @@ pub fn build(
         if let Some(p) = profile {
             let ext = ext_of(&t.path);
             if !p.audio_extensions.value.contains(&ext.as_str()) {
-                warnings.push(format!("{:?}: .{ext} files may not play on {}", t.title, p.name));
+                warnings.push(format!(
+                    "{:?}: .{ext} files may not play on {}",
+                    t.title, p.name
+                ));
             }
         }
-        let mut report = TrackReport { content_id: t.content_id, ..Default::default() };
+        let mut report = TrackReport {
+            content_id: t.content_id,
+            ..Default::default()
+        };
         let analysis = check_analysis(stick, t, &mut report, &mut reused);
         match analysis {
             Ok(()) => report.analysis_ok = true,
@@ -141,7 +159,9 @@ pub fn build(
                 warnings.push(format!("{:?}: {e}; included without analysis (no waveform, grid or stored cues on legacy players)", t.title));
             }
             Err(e) => {
-                skipped.push(skip(format!("{e} (use --include-without-analysis to export it anyway)")));
+                skipped.push(skip(format!(
+                    "{e} (use --include-without-analysis to export it anyway)"
+                )));
                 continue;
             }
         }
@@ -151,10 +171,16 @@ pub fn build(
         let mut comment = t.comment.clone();
         if comment.chars().count() > MAX_COMMENT {
             comment = comment.chars().take(MAX_COMMENT).collect();
-            warnings.push(format!("{:?}: comment shortened to {MAX_COMMENT} characters for the legacy database", t.title));
+            warnings.push(format!(
+                "{:?}: comment shortened to {MAX_COMMENT} characters for the legacy database",
+                t.title
+            ));
         }
         if t.file_size > u32::MAX as u64 {
-            warnings.push(format!("{:?}: file larger than 4 GiB; size field saturated", t.title));
+            warnings.push(format!(
+                "{:?}: file larger than 4 GiB; size field saturated",
+                t.title
+            ));
         }
         let artwork_id = artwork_for(stick, ol, t.image_id, &mut warnings);
         rows.push(TrackRow {
@@ -185,11 +211,19 @@ pub fn build(
             date_created: t.date_created.clone(),
             release_date: t.release_date.clone(),
             mix_name: t.subtitle.clone(),
-            analyze_path: if report.analysis_ok { t.analysis_path.clone() } else { String::new() },
+            analyze_path: if report.analysis_ok {
+                t.analysis_path.clone()
+            } else {
+                String::new()
+            },
             date_added: t.date_added.clone(),
             comment,
             title: t.title.clone(),
-            filename: if t.file_name.is_empty() { audio_rel.rsplit('/').next().unwrap_or("").to_string() } else { t.file_name.clone() },
+            filename: if t.file_name.is_empty() {
+                audio_rel.rsplit('/').next().unwrap_or("").to_string()
+            } else {
+                t.file_name.clone()
+            },
             file_path: t.path.clone(),
         });
         reports.push(report);
@@ -204,7 +238,12 @@ pub fn build(
     let mut playlists = Vec::new();
     let mut preports = Vec::new();
     for p in ol.playlists.values() {
-        let ids: Vec<u32> = p.entries.iter().copied().filter(|c| included.contains(c)).collect();
+        let ids: Vec<u32> = p
+            .entries
+            .iter()
+            .copied()
+            .filter(|c| included.contains(c))
+            .collect();
         preports.push(PlaylistReport {
             id: p.id,
             path: playlist_path(ol, p.id),
@@ -214,7 +253,11 @@ pub fn build(
         });
         playlists.push(ExportPlaylist {
             id: p.id,
-            parent: if ol.playlists.contains_key(&p.parent) { p.parent } else { 0 },
+            parent: if ol.playlists.contains_key(&p.parent) {
+                p.parent
+            } else {
+                0
+            },
             sort_order: p.sequence,
             is_folder: p.is_folder,
             name: p.name.clone(),
@@ -223,16 +266,25 @@ pub fn build(
     }
 
     // Lookup tables: only rows the included tracks reference.
-    let used = |f: fn(&TrackRow) -> u32| -> BTreeSet<u32> { rows.iter().map(f).filter(|v| *v != 0).collect() };
+    let used = |f: fn(&TrackRow) -> u32| -> BTreeSet<u32> {
+        rows.iter().map(f).filter(|v| *v != 0).collect()
+    };
     let artist_ids: BTreeSet<u32> = used(|r| r.artist_id)
         .into_iter()
         .chain(used(|r| r.remixer_id))
         .chain(used(|r| r.original_artist_id))
         .chain(used(|r| r.composer_id))
-        .chain(used(|r| r.album_id).iter().filter_map(|a| ol.albums.get(a).map(|x| x.0)).filter(|x| *x != 0))
+        .chain(
+            used(|r| r.album_id)
+                .iter()
+                .filter_map(|a| ol.albums.get(a).map(|x| x.0))
+                .filter(|x| *x != 0),
+        )
         .collect();
     let pick = |m: &BTreeMap<u32, String>, ids: &BTreeSet<u32>| -> Vec<(u32, String)> {
-        ids.iter().filter_map(|i| m.get(i).map(|n| (*i, n.clone()))).collect()
+        ids.iter()
+            .filter_map(|i| m.get(i).map(|n| (*i, n.clone())))
+            .collect()
     };
     let mut fix_missing = |what: &str, ids: &BTreeSet<u32>, have: &dyn Fn(u32) -> bool| {
         let missing = ids.iter().filter(|i| !have(**i)).count();
@@ -245,13 +297,22 @@ pub fn build(
     fix_missing("album", &album_ids, &|i| ol.albums.contains_key(&i));
 
     let artworks: Vec<(u32, String)> = {
-        let ids: BTreeSet<u32> = rows.iter().map(|r| r.artwork_id).filter(|v| *v != 0).collect();
-        ids.iter().filter_map(|i| legacy_artwork_path(stick, ol, *i).map(|p| (*i, p))).collect()
+        let ids: BTreeSet<u32> = rows
+            .iter()
+            .map(|r| r.artwork_id)
+            .filter(|v| *v != 0)
+            .collect();
+        ids.iter()
+            .filter_map(|i| legacy_artwork_path(stick, ol, *i).map(|p| (*i, p)))
+            .collect()
     };
 
     let export = Export {
         artists: pick(&ol.artists, &artist_ids),
-        albums: album_ids.iter().filter_map(|i| ol.albums.get(i).map(|(a, n)| (*i, *a, n.clone()))).collect(),
+        albums: album_ids
+            .iter()
+            .filter_map(|i| ol.albums.get(i).map(|(a, n)| (*i, *a, n.clone())))
+            .collect(),
         genres: pick(&ol.genres, &used(|r| r.genre_id)),
         labels: pick(&ol.labels, &used(|r| r.label_id)),
         keys: pick(&ol.keys, &used(|r| r.key_id)),
@@ -266,7 +327,14 @@ pub fn build(
         history_lists: vec![],
         history_entries: vec![],
     };
-    Conversion { export, tracks: reports, skipped, playlists: preports, warnings, reused }
+    Conversion {
+        export,
+        tracks: reports,
+        skipped,
+        playlists: preports,
+        warnings,
+        reused,
+    }
 }
 
 fn playlist_path(ol: &OneLibrary, id: u32) -> String {
@@ -285,24 +353,35 @@ fn playlist_path(ol: &OneLibrary, id: u32) -> String {
     parts.join(" / ")
 }
 
-fn check_analysis(stick: &Stick, t: &OlTrack, report: &mut TrackReport, reused: &mut ReusedFiles) -> Result<(), String> {
+fn check_analysis(
+    stick: &Stick,
+    t: &OlTrack,
+    report: &mut TrackReport,
+    reused: &mut ReusedFiles,
+) -> Result<(), String> {
     if t.analysis_path.is_empty() {
         return Err("no analysis file recorded".into());
     }
     let (rel, dat) = resolve(stick, &t.analysis_path)?;
-    let bytes = std::fs::read(&dat).map_err(|_| format!("analysis file missing: {}", t.analysis_path))?;
+    let bytes =
+        std::fs::read(&dat).map_err(|_| format!("analysis file missing: {}", t.analysis_path))?;
     let parsed = anlz::parse(&bytes).map_err(|e| format!("analysis file unreadable ({e})"))?;
     if let Some(p) = &parsed.path {
         if p != &t.path {
             return Err(format!("analysis file belongs to {p:?}, not {:?}", t.path));
         }
     }
-    reused.analysis.insert(rel.clone(), sha256_file(&dat).map_err(|e| e.to_string())?);
+    reused
+        .analysis
+        .insert(rel.clone(), sha256_file(&dat).map_err(|e| e.to_string())?);
     report.has_beat_grid = parsed.beat_grid.as_ref().is_some_and(|g| g.beats > 0);
     report.has_waveform = !parsed.waveform_tags.is_empty();
     report.hot_cues_legacy = parsed.legacy_cues().filter(|c| c.hot_cue > 0).count();
     report.memory_cues = parsed.legacy_cues().filter(|c| c.hot_cue == 0).count();
-    report.loops = parsed.legacy_cues().filter(|c| c.loop_end_ms.is_some()).count();
+    report.loops = parsed
+        .legacy_cues()
+        .filter(|c| c.loop_end_ms.is_some())
+        .count();
     // Extended file next to it.
     let ext_rel = format!("{}.EXT", rel.strip_suffix(".DAT").unwrap_or(&rel));
     if let Ok(p) = contained(&stick.root, &ext_rel) {
@@ -344,10 +423,16 @@ fn artwork_for(stick: &Stick, ol: &OneLibrary, image_id: u32, warnings: &mut Vec
 fn legacy_artwork_path(stick: &Stick, ol: &OneLibrary, image_id: u32) -> Option<String> {
     let p = ol.images.get(&image_id)?;
     let (dir, file) = p.rsplit_once('/')?;
-    let candidates = [file.strip_prefix('b').map(|rest| format!("{dir}/a{rest}")), Some(p.clone())];
+    let candidates = [
+        file.strip_prefix('b').map(|rest| format!("{dir}/a{rest}")),
+        Some(p.clone()),
+    ];
     for c in candidates.into_iter().flatten() {
         if let Some(rel) = safe_relative(&c) {
-            if contained(&stick.root, &rel).map(|x| x.is_file()).unwrap_or(false) {
+            if contained(&stick.root, &rel)
+                .map(|x| x.is_file())
+                .unwrap_or(false)
+            {
                 return Some(c);
             }
         }

@@ -1,8 +1,24 @@
 [package]
 name = "twolibrary-bridge"
+description = "Narrow, versioned C ABI used by the native macOS and Windows apps"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "twolibrary_bridge"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [dependencies]
+twolibrary-app.workspace = true
+twolibrary-core.workspace = true
+twolibrary-platform.workspace = true
+twolibrary-usb.workspace = true
+twolibrary-usb-device.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

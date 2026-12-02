@@ -20,7 +20,9 @@ impl Paths {
         Paths { data }
     }
     pub fn default_location() -> Self {
-        Paths { data: twolibrary_platform::data_dir() }
+        Paths {
+            data: twolibrary_platform::data_dir(),
+        }
     }
     pub fn state_db(&self) -> PathBuf {
         self.data.join("state.db")
@@ -72,7 +74,10 @@ pub struct Config {
 
 impl Config {
     pub fn load(store: &Store) -> Result<Config> {
-        Ok(store.get_setting::<Config>("config")?.unwrap_or(Config { backup_retention_days: 30, ..Default::default() }))
+        Ok(store.get_setting::<Config>("config")?.unwrap_or(Config {
+            backup_retention_days: 30,
+            ..Default::default()
+        }))
     }
     pub fn save(&self, store: &Store) -> Result<()> {
         Ok(store.set_setting("config", self)?)
@@ -87,10 +92,18 @@ impl Config {
         }
     }
     pub fn rekordbox_db_or_err(&self) -> Result<&Path> {
-        self.rekordbox_db.as_deref().ok_or_else(|| AppError::Config("no rekordbox library selected (twolibrary config set rekordbox-db <path>)".into()))
+        self.rekordbox_db.as_deref().ok_or_else(|| {
+            AppError::Config(
+                "no rekordbox library selected (twolibrary config set rekordbox-db <path>)".into(),
+            )
+        })
     }
     pub fn djay_db_or_err(&self) -> Result<&Path> {
-        self.djay_db.as_deref().ok_or_else(|| AppError::Config("no djay library selected (twolibrary config set djay-db <path>)".into()))
+        self.djay_db.as_deref().ok_or_else(|| {
+            AppError::Config(
+                "no djay library selected (twolibrary config set djay-db <path>)".into(),
+            )
+        })
     }
     pub fn check_lock(&self) -> Result<()> {
         if self.performance_lock {

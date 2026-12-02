@@ -10,7 +10,9 @@ use twolibrary_core::compat::{CapabilitySet, CompatRegistry};
 use twolibrary_core::matching::{reconcile, ContentHasher, MatchReport, TrackMapping};
 use twolibrary_core::model::{Availability, LibrarySnapshot, Side};
 use twolibrary_core::plan::Plan;
-use twolibrary_core::sync::{advance_baseline, pair_playlists, plan_sync, record_created, SyncInput, SyncOptions};
+use twolibrary_core::sync::{
+    advance_baseline, pair_playlists, plan_sync, record_created, SyncInput, SyncOptions,
+};
 use twolibrary_platform::process::{DjApp, ProcessProbe, SystemProbe};
 use twolibrary_platform::sqlite::Passphrase;
 use twolibrary_state::Store;
@@ -56,7 +58,10 @@ impl Session {
     }
 
     pub fn rb_key(&self, db: &Path) -> Result<Option<Passphrase>> {
-        let configured = self.rekordbox_key.clone().or_else(|| keys::get(&self.paths, KeyName::Rekordbox));
+        let configured = self
+            .rekordbox_key
+            .clone()
+            .or_else(|| keys::get(&self.paths, KeyName::Rekordbox));
         twolibrary_rekordbox::key_for(db, configured.as_ref()).map_err(AppError::Config)
     }
 
@@ -77,7 +82,9 @@ impl Session {
                 let key = self.rb_key(db)?;
                 Ok(twolibrary_rekordbox::read_library(db, key.as_ref())?)
             }
-            Side::Djay => Ok(twolibrary_djay::read_library(self.config.djay_db_or_err()?)?.snapshot),
+            Side::Djay => {
+                Ok(twolibrary_djay::read_library(self.config.djay_db_or_err()?)?.snapshot)
+            }
         }
     }
 
@@ -169,8 +176,10 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
     sess.store.save_playlist_mappings(&pls)?;
     for (side, s) in [(Side::Rekordbox, &rb), (Side::Djay, &dj)] {
         sess.store.record_source(side, &s.source)?;
-        sess.store.record_snapshot(side, &s.source.instance_id, &s.revision_digest)?;
-        sess.store.record_capabilities(side, &s.source.instance_id, &sess.capabilities(s))?;
+        sess.store
+            .record_snapshot(side, &s.source.instance_id, &s.revision_digest)?;
+        sess.store
+            .record_capabilities(side, &s.source.instance_id, &sess.capabilities(s))?;
     }
     let tracks = sess.store.track_mappings()?;
     let report = ScanReport {
@@ -182,19 +191,32 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
         unmatched_rekordbox: m.unmatched_rekordbox.len(),
         unmatched_djay: m.unmatched_djay.len(),
         dormant: m.dormant.len(),
-        playlists_paired: pls.iter().filter(|p| p.rekordbox.is_some() && p.djay.is_some()).count(),
+        playlists_paired: pls
+            .iter()
+            .filter(|p| p.rekordbox.is_some() && p.djay.is_some())
+            .count(),
         files_hashed: hasher.hashed,
         notes,
         matches: m,
     };
-    Ok(Scanned { rekordbox: rb, djay: dj, report, tracks, playlists: pls })
+    Ok(Scanned {
+        rekordbox: rb,
+        djay: dj,
+        report,
+        tracks,
+        playlists: pls,
+    })
 }
 
 /// Scan and compute a plan. The plan is stored and can be applied later by id.
 pub fn plan(sess: &mut Session, options: SyncOptions) -> Result<(Plan, ScanReport)> {
     let s = scan(sess)?;
     let baseline = sess.store.baseline()?;
-    let caps: BTreeMap<Side, CapabilitySet> = [(Side::Rekordbox, sess.capabilities(&s.rekordbox)), (Side::Djay, sess.capabilities(&s.djay))].into();
+    let caps: BTreeMap<Side, CapabilitySet> = [
+        (Side::Rekordbox, sess.capabilities(&s.rekordbox)),
+        (Side::Djay, sess.capabilities(&s.djay)),
+    ]
+    .into();
     let plan = plan_sync(&SyncInput {
         rekordbox: &s.rekordbox,
         djay: &s.djay,
@@ -225,7 +247,10 @@ pub struct ApplyReport {
 /// when the plan was made; otherwise the caller must plan again.
 pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
     sess.config.check_lock()?;
-    let plan = sess.store.load_sync_plan(plan_id)?.ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
+    let plan = sess
+        .store
+        .load_sync_plan(plan_id)?
+        .ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
     if !plan.ops.is_empty() && !sess.config.writes_consented {
         return Err(AppError::Blocked("writes are not enabled; make a verified backup and confirm with `twolibrary config set writes-consented true`".into()));
     }
@@ -233,7 +258,10 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
     let dj = sess.read_side(Side::Djay)?;
     for (side, s) in [(Side::Rekordbox, &rb), (Side::Djay, &dj)] {
         if plan.source_revisions.get(&side) != Some(&s.revision_digest) {
-            return Err(AppError::Blocked(format!("{} changed since this plan was made; plan again", side.display_name())));
+            return Err(AppError::Blocked(format!(
+                "{} changed since this plan was made; plan again",
+                side.display_name()
+            )));
         }
     }
     let tracks = sess.store.track_mappings()?;
@@ -253,7 +281,8 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
         let backup_root = sess.paths.backups(side.as_str());
         let journal_dir = sess.paths.journal_dir();
         std::fs::create_dir_all(&backup_root)?;
-        let result: std::result::Result<(String, BTreeMap<uuid::Uuid, String>), String> = match side {
+        let result: std::result::Result<(String, BTreeMap<uuid::Uuid, String>), String> = match side
+        {
             Side::Rekordbox => {
                 let db = sess.config.rekordbox_db_or_err()?.to_path_buf();
                 let key = sess.rb_key(&db)?;
@@ -285,14 +314,20 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
                     },
                     &ops,
                 )
-                .map(|a| (a.journal.backup.dir.to_string_lossy().into_owned(), a.created))
+                .map(|a| {
+                    (
+                        a.journal.backup.dir.to_string_lossy().into_owned(),
+                        a.created,
+                    )
+                })
                 .map_err(|e| e.to_string())
             }
         };
         match result {
             Ok((backup, created)) => {
                 for op in &ops {
-                    sess.store.set_op_status(&plan.plan_id, &op.op_id, "verified", None)?;
+                    sess.store
+                        .set_op_status(&plan.plan_id, &op.op_id, "verified", None)?;
                     applied.push(op.op_id.clone());
                 }
                 for (canonical, native) in created {
@@ -303,10 +338,14 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
             }
             Err(e) => {
                 for op in &ops {
-                    sess.store.set_op_status(&plan.plan_id, &op.op_id, "failed", Some(&e))?;
+                    sess.store
+                        .set_op_status(&plan.plan_id, &op.op_id, "failed", Some(&e))?;
                     failed.insert(op.op_id.clone(), e.clone());
                 }
-                sess.store.journal("sync.side_failed", &serde_json::json!({"plan": plan.plan_id, "side": side.as_str(), "error": e}))?;
+                sess.store.journal(
+                    "sync.side_failed",
+                    &serde_json::json!({"plan": plan.plan_id, "side": side.as_str(), "error": e}),
+                )?;
             }
         }
     }
@@ -316,13 +355,35 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
     let dj_after = sess.read_side(Side::Djay)?;
     let failed_ids: BTreeSet<String> = failed.keys().cloned().collect();
     let old = sess.store.baseline()?;
-    let new = advance_baseline(&old, &tracks, &playlists, &rb_after, &dj_after, &plan, &failed_ids);
+    let new = advance_baseline(
+        &old,
+        &tracks,
+        &playlists,
+        &rb_after,
+        &dj_after,
+        &plan,
+        &failed_ids,
+    );
     let entities = new.cues.len() + new.playlists.len();
     sess.store.save_baseline(&new)?;
     // Pairs that are part of a verified baseline are verified.
-    let verified: Vec<TrackMapping> = tracks.iter().filter(|m| new.cues.contains_key(&m.canonical_id)).map(|m| TrackMapping { verified: true, ..m.clone() }).collect();
+    let verified: Vec<TrackMapping> = tracks
+        .iter()
+        .filter(|m| new.cues.contains_key(&m.canonical_id))
+        .map(|m| TrackMapping {
+            verified: true,
+            ..m.clone()
+        })
+        .collect();
     sess.store.save_track_mappings(&verified)?;
-    sess.store.set_plan_status(&plan.plan_id, if failed.is_empty() { "applied" } else { "partial" })?;
+    sess.store.set_plan_status(
+        &plan.plan_id,
+        if failed.is_empty() {
+            "applied"
+        } else {
+            "partial"
+        },
+    )?;
     let report = ApplyReport {
         plan_id: plan.plan_id.clone(),
         applied,
@@ -340,9 +401,136 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
 /// Write a derived rekordbox.xml from one side's current library to `out`.
 pub fn export_xml(sess: &Session, from: Side, out: &Path) -> Result<usize> {
     let snap = sess.read_side(from)?;
-    let x = twolibrary_rekordbox::xml::write_xml(&snap, &twolibrary_rekordbox::xml::XmlOptions { smart_as_static: false, product_version: env!("CARGO_PKG_VERSION").into() });
+    let x = twolibrary_rekordbox::xml::write_xml(
+        &snap,
+        &twolibrary_rekordbox::xml::XmlOptions {
+            smart_as_static: false,
+            product_version: env!("CARGO_PKG_VERSION").into(),
+        },
+    );
     // Self-check with the strict reader before writing.
-    let lib = twolibrary_rekordbox::xml::read_xml(&x).map_err(|e| AppError::Blocked(e.to_string()))?;
+    let lib =
+        twolibrary_rekordbox::xml::read_xml(&x).map_err(|e| AppError::Blocked(e.to_string()))?;
     twolibrary_platform::fsio::atomic_write(out, x.as_bytes())?;
     Ok(lib.tracks.len())
+}
+
+/// Resolve a stored conflict by keeping one app's version. The entity's
+/// baseline is rebased so that the next plan sees the kept side as the
+/// changed one and propagates it; nothing is written to a vendor database
+/// here. Initial-reconciliation differences are resolved by choosing an
+/// initial source when planning instead.
+pub fn resolve_conflict(sess: &mut Session, conflict_id: &str, keep: Side) -> Result<()> {
+    use twolibrary_core::plan::EntityRef;
+    let c = sess
+        .store
+        .open_conflicts()?
+        .into_iter()
+        .find(|c| c.conflict.conflict_id == conflict_id)
+        .ok_or_else(|| AppError::Blocked(format!("no open conflict {conflict_id}")))?;
+    let other = keep.other();
+    let rb = sess.read_side(Side::Rekordbox)?;
+    let dj = sess.read_side(Side::Djay)?;
+    let tracks = sess.store.track_mappings()?;
+    let mut playlists = sess.store.playlist_mappings()?;
+    let mut base = sess.store.baseline()?;
+    let empty = Plan {
+        plan_id: String::new(),
+        direction: Default::default(),
+        source_revisions: Default::default(),
+        ops: vec![],
+        conflicts: vec![],
+        blocked: vec![],
+        held: vec![],
+        notes: vec![],
+    };
+    let fresh = advance_baseline(
+        &base,
+        &tracks,
+        &playlists,
+        &rb,
+        &dj,
+        &empty,
+        &BTreeSet::new(),
+    );
+    let initial = || {
+        AppError::Blocked("this difference predates the first sync; plan with --initial-cues/--initial-playlists to choose a source".into())
+    };
+    match &c.conflict.entity {
+        EntityRef::TrackCue { track, slot } => {
+            let b = base.cues.get_mut(track).ok_or_else(initial)?;
+            let m = tracks
+                .iter()
+                .find(|m| m.canonical_id == *track)
+                .ok_or_else(|| AppError::Blocked("track mapping missing".into()))?;
+            let (osnap, oid) = if other == Side::Rekordbox {
+                (&rb, m.rekordbox.as_ref())
+            } else {
+                (&dj, m.djay.as_ref())
+            };
+            let ocur = oid
+                .and_then(|id| osnap.cues.get(id))
+                .and_then(|l| l.iter().find(|x| &x.key() == slot))
+                .cloned();
+            for side in [keep, other] {
+                let list = if side == Side::Rekordbox {
+                    &mut b.rekordbox
+                } else {
+                    &mut b.djay
+                };
+                list.retain(|x| &x.key() != slot);
+                if let Some(v) = &ocur {
+                    list.push(v.clone());
+                }
+            }
+        }
+        EntityRef::Playlist { playlist } | EntityRef::PlaylistEntries { playlist } => {
+            let m = playlists
+                .iter_mut()
+                .find(|m| m.canonical_id == *playlist)
+                .ok_or_else(|| AppError::Blocked("playlist mapping missing".into()))?;
+            let osnap = if other == Side::Rekordbox { &rb } else { &dj };
+            let other_exists = m
+                .native(other)
+                .is_some_and(|id| osnap.playlists.contains_key(id));
+            let f = fresh.playlists.get(playlist).cloned().unwrap_or_default();
+            let ostate = if other == Side::Rekordbox {
+                f.rekordbox.clone()
+            } else {
+                f.djay.clone()
+            };
+            let b = base.playlists.get_mut(playlist).ok_or_else(initial)?;
+            if !other_exists {
+                // Deleted in `other`, kept in `keep`: forget the deleted copy so
+                // the next plan recreates it (when creation is enabled).
+                match other {
+                    Side::Rekordbox => m.rekordbox = None,
+                    Side::Djay => m.djay = None,
+                }
+                match other {
+                    Side::Rekordbox => b.rekordbox = None,
+                    Side::Djay => b.djay = None,
+                }
+            } else {
+                // Both sides' baselines become the other side's current state:
+                // `other` looks unchanged, `keep` looks changed.
+                b.rekordbox = ostate.clone();
+                b.djay = ostate;
+            }
+        }
+        EntityRef::Track { .. } => {
+            return Err(AppError::Blocked(
+                "track-level conflicts are resolved per cue slot".into(),
+            ))
+        }
+    }
+    sess.store.save_playlist_mappings(&playlists)?;
+    sess.store.save_baseline(&base)?;
+    sess.store
+        .resolve_conflict(conflict_id, &format!("keep {}", keep.as_str()))?;
+    sess.store.journal(
+        "conflict.resolved",
+        &serde_json::json!({"conflict": conflict_id, "keep": keep.as_str()}),
+    )?;
+    Ok(())
 }

@@ -56,7 +56,10 @@ fn count_anlz(dir: &Path) -> usize {
                 let p = e.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if p.file_name().is_some_and(|f| f.to_string_lossy().starts_with("ANLZ")) {
+                } else if p
+                    .file_name()
+                    .is_some_and(|f| f.to_string_lossy().starts_with("ANLZ"))
+                {
                     n += 1;
                 }
             }
@@ -113,14 +116,25 @@ pub fn inspect(paths: &Paths, root: &Path, key_override: Option<Passphrase>) -> 
         }
     }
     if ins.has_legacy {
-        match std::fs::read(stick.export_pdb()).map_err(|e| e.to_string()).and_then(|b| twolibrary_usb_device::verify::read_pdb(&b).map_err(|e| e.to_string())) {
-            Ok(rb) => ins.legacy = Some(LegacySummary { tracks: rb.tracks.len(), playlists: rb.playlists.len() }),
+        match std::fs::read(stick.export_pdb())
+            .map_err(|e| e.to_string())
+            .and_then(|b| twolibrary_usb_device::verify::read_pdb(&b).map_err(|e| e.to_string()))
+        {
+            Ok(rb) => {
+                ins.legacy = Some(LegacySummary {
+                    tracks: rb.tracks.len(),
+                    playlists: rb.playlists.len(),
+                })
+            }
             Err(e) => notes.push(format!("export.pdb: {e}")),
         }
     }
     if let Some(v) = &ins.volume {
         if !v.is_fat32() {
-            notes.push(format!("filesystem {}: older players (XDJ-RR) need FAT32; TwoLibrary never formats disks", v.filesystem.as_deref().unwrap_or("unknown")));
+            notes.push(format!(
+                "filesystem {}: older players (XDJ-RR) need FAT32; TwoLibrary never formats disks",
+                v.filesystem.as_deref().unwrap_or("unknown")
+            ));
         }
     }
     if ins.pending_journal {
@@ -130,7 +144,14 @@ pub fn inspect(paths: &Paths, root: &Path, key_override: Option<Passphrase>) -> 
     ins
 }
 
-pub fn plan(paths: &Paths, store: &Store, config: &Config, root: &Path, opts: &PlanOptions, key_override: Option<Passphrase>) -> Result<UsbPlan> {
+pub fn plan(
+    paths: &Paths,
+    store: &Store,
+    config: &Config,
+    root: &Path,
+    opts: &PlanOptions,
+    key_override: Option<Passphrase>,
+) -> Result<UsbPlan> {
     config.check_lock()?;
     let k = key(paths, key_override)?;
     let p = twolibrary_usb::plan_onelibrary_to_legacy(root, &k, opts)?;
@@ -145,7 +166,13 @@ pub fn load_plan(store: &Store, plan_id: &str) -> Result<UsbPlan> {
     }
 }
 
-pub fn apply(paths: &Paths, store: &Store, config: &Config, plan_id: &str, key_override: Option<Passphrase>) -> Result<twolibrary_usb::ApplyReport> {
+pub fn apply(
+    paths: &Paths,
+    store: &Store,
+    config: &Config,
+    plan_id: &str,
+    key_override: Option<Passphrase>,
+) -> Result<twolibrary_usb::ApplyReport> {
     config.check_lock()?;
     let p = load_plan(store, plan_id)?;
     let k = key(paths, key_override)?;
@@ -160,22 +187,34 @@ pub fn apply(paths: &Paths, store: &Store, config: &Config, plan_id: &str, key_o
 pub fn eject(root: &Path) -> Result<String> {
     if let Some(s) = twolibrary_usb::Stick::detect(root) {
         if s.journal().exists() {
-            return Err(AppError::Blocked("a conversion is unfinished; recover before ejecting".into()));
+            return Err(AppError::Blocked(
+                "a conversion is unfinished; recover before ejecting".into(),
+            ));
         }
     }
     let out = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(root).output()?
+        std::process::Command::new("/usr/sbin/diskutil")
+            .arg("eject")
+            .arg(root)
+            .output()?
     } else if cfg!(windows) {
         let drive = root.to_string_lossy().chars().take(2).collect::<String>();
         std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &format!("(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{drive}').InvokeVerb('Eject')")])
             .output()?
     } else {
-        std::process::Command::new("udisksctl").arg("unmount").arg("-b").arg(root).output()?
+        std::process::Command::new("udisksctl")
+            .arg("unmount")
+            .arg("-b")
+            .arg(root)
+            .output()?
     };
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
-        Err(AppError::Blocked(format!("eject failed: {}", String::from_utf8_lossy(&out.stderr).trim())))
+        Err(AppError::Blocked(format!(
+            "eject failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
     }
 }

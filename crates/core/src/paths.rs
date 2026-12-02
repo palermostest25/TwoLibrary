@@ -31,8 +31,7 @@ pub fn normalize_location(raw: &str) -> Option<String> {
         // file:///Users/x, file://localhost/Users/x, file:///C:/x, file://server/share/x
         let rest = strip_prefix_ci(rest, "localhost").unwrap_or(rest);
         let decoded = percent_decode_str(rest).decode_utf8().ok()?.into_owned();
-        if decoded.starts_with('/') {
-            let tail = &decoded[1..];
+        if let Some(tail) = decoded.strip_prefix('/') {
             if is_drive_path(tail) {
                 tail.to_string()
             } else {
@@ -56,7 +55,10 @@ pub fn normalize_location(raw: &str) -> Option<String> {
     let (prefix, body) = if unc {
         ("//".to_string(), &path[2..])
     } else if drive {
-        (format!("{}:/", path[..1].to_ascii_uppercase()), path.get(3..).unwrap_or(""))
+        (
+            format!("{}:/", path[..1].to_ascii_uppercase()),
+            path.get(3..).unwrap_or(""),
+        )
     } else {
         ("/".to_string(), &path[1..])
     };
@@ -84,7 +86,10 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn is_drive_path(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/' || b[2] == b'\\')
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b.len() == 2 || b[2] == b'/' || b[2] == b'\\')
 }
 
 /// Key used to compare two normalised paths on a volume with `rule`.
@@ -159,11 +164,26 @@ mod tests {
 
     #[test]
     fn urls_and_paths() {
-        assert_eq!(normalize_location("file:///Users/a/Music/A%20B.mp3").unwrap(), "/Users/a/Music/A B.mp3");
-        assert_eq!(normalize_location("file://localhost/C:/Music/x.mp3").unwrap(), "C:/Music/x.mp3");
-        assert_eq!(normalize_location("c:\\Music\\x.mp3").unwrap(), "C:/Music/x.mp3");
-        assert_eq!(normalize_location("file://server/share/x.mp3").unwrap(), "//server/share/x.mp3");
-        assert_eq!(normalize_location("\\\\server\\share\\x.mp3").unwrap(), "//server/share/x.mp3");
+        assert_eq!(
+            normalize_location("file:///Users/a/Music/A%20B.mp3").unwrap(),
+            "/Users/a/Music/A B.mp3"
+        );
+        assert_eq!(
+            normalize_location("file://localhost/C:/Music/x.mp3").unwrap(),
+            "C:/Music/x.mp3"
+        );
+        assert_eq!(
+            normalize_location("c:\\Music\\x.mp3").unwrap(),
+            "C:/Music/x.mp3"
+        );
+        assert_eq!(
+            normalize_location("file://server/share/x.mp3").unwrap(),
+            "//server/share/x.mp3"
+        );
+        assert_eq!(
+            normalize_location("\\\\server\\share\\x.mp3").unwrap(),
+            "//server/share/x.mp3"
+        );
         assert_eq!(normalize_location("/a/./b/../c.mp3").unwrap(), "/a/c.mp3");
         assert!(normalize_location("spotify:track:123").is_none());
         assert!(normalize_location("https://x/y").is_none());
@@ -175,12 +195,19 @@ mod tests {
         let nfd = "/Music/Beyonce\u{301}.mp3";
         let nfc = "/Music/Beyonc\u{e9}.mp3";
         assert_eq!(normalize_location(nfd).unwrap(), nfc);
-        assert_eq!(normalize_location("file:///Music/Beyonce%CC%81.mp3").unwrap(), nfc);
+        assert_eq!(
+            normalize_location("file:///Music/Beyonce%CC%81.mp3").unwrap(),
+            nfc
+        );
     }
 
     #[test]
     fn file_url_round_trip() {
-        for p in ["/Users/a/Music/A B #1 (x).mp3", "C:/Music/Ünïcode.flac", "//nas/share/x y.wav"] {
+        for p in [
+            "/Users/a/Music/A B #1 (x).mp3",
+            "C:/Music/Ünïcode.flac",
+            "//nas/share/x y.wav",
+        ] {
             let url = to_file_url(p);
             assert_eq!(normalize_location(&url).unwrap(), p, "{url}");
         }
@@ -188,7 +215,10 @@ mod tests {
 
     #[test]
     fn relative_safety() {
-        assert_eq!(safe_relative("/Contents/a/b.mp3").unwrap(), "Contents/a/b.mp3");
+        assert_eq!(
+            safe_relative("/Contents/a/b.mp3").unwrap(),
+            "Contents/a/b.mp3"
+        );
         assert!(safe_relative("../etc/passwd").is_none());
         assert!(safe_relative("Contents/../../x").is_none());
         assert!(safe_relative("C:/x").is_none());

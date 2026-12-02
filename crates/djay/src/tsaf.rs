@@ -61,7 +61,11 @@ pub enum TsafError {
     #[error("trailing bytes after root at {0}")]
     Trailing(usize),
     #[error("header {field} is {header}, body has {actual}")]
-    CountMismatch { field: &'static str, header: u64, actual: u64 },
+    CountMismatch {
+        field: &'static str,
+        header: u64,
+        actual: u64,
+    },
     #[error("cannot encode: {0}")]
     Unencodable(String),
 }
@@ -70,7 +74,10 @@ pub enum TsafError {
 pub enum Value {
     Str(String),
     /// Integer with the tag it was stored under (0x02, 0x0f, 0x10, 0x11).
-    Int { tag: u8, value: u32 },
+    Int {
+        tag: u8,
+        value: u32,
+    },
     /// Payload-less integers 0 (0x2d) and 1 (0x2e).
     Marker(u8),
     Bool(bool),
@@ -80,7 +87,10 @@ pub enum Value {
     Date(u64),
     Data(Vec<u8>),
     Url(String),
-    Array { tag: u8, items: Vec<Value> },
+    Array {
+        tag: u8,
+        items: Vec<Value>,
+    },
     Object(Object),
 }
 
@@ -93,13 +103,22 @@ pub struct Object {
 
 impl Object {
     pub fn new(class: &str) -> Self {
-        Object { class: class.into(), fields: vec![] }
+        Object {
+            class: class.into(),
+            fields: vec![],
+        }
     }
     pub fn get(&self, name: &str) -> Option<&Value> {
-        self.fields.iter().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v)
+        self.fields
+            .iter()
+            .find(|(k, _)| k.as_deref() == Some(name))
+            .map(|(_, v)| v)
     }
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        self.fields.iter_mut().find(|(k, _)| k.as_deref() == Some(name)).map(|(_, v)| v)
+        self.fields
+            .iter_mut()
+            .find(|(k, _)| k.as_deref() == Some(name))
+            .map(|(_, v)| v)
     }
     /// Replace a field's value in place, or append it.
     pub fn set(&mut self, name: &str, v: Value) {
@@ -109,7 +128,10 @@ impl Object {
         }
     }
     pub fn remove(&mut self, name: &str) -> Option<Value> {
-        let i = self.fields.iter().position(|(k, _)| k.as_deref() == Some(name))?;
+        let i = self
+            .fields
+            .iter()
+            .position(|(k, _)| k.as_deref() == Some(name))?;
         Some(self.fields.remove(i).1)
     }
     pub fn str(&self, name: &str) -> Option<&str> {
@@ -168,9 +190,18 @@ impl Value {
         match v {
             0 => Value::Marker(0x2d),
             1 => Value::Marker(0x2e),
-            2..=0xff => Value::Int { tag: 0x0f, value: v },
-            0x100..=0xffff => Value::Int { tag: 0x10, value: v },
-            _ => Value::Int { tag: 0x11, value: v },
+            2..=0xff => Value::Int {
+                tag: 0x0f,
+                value: v,
+            },
+            0x100..=0xffff => Value::Int {
+                tag: 0x10,
+                value: v,
+            },
+            _ => Value::Int {
+                tag: 0x11,
+                value: v,
+            },
         }
     }
     pub fn f32(v: f32) -> Value {
@@ -264,11 +295,17 @@ impl<'a> Reader<'a> {
     }
     fn cstr(&mut self) -> Result<String, TsafError> {
         let start = self.pos;
-        let end = self.b[start..].iter().position(|c| *c == 0).ok_or(TsafError::Truncated(start))? + start;
+        let end = self.b[start..]
+            .iter()
+            .position(|c| *c == 0)
+            .ok_or(TsafError::Truncated(start))?
+            + start;
         if end - start > MAX_STRING {
             return Err(TsafError::StringTooLong(start));
         }
-        let s = std::str::from_utf8(&self.b[start..end]).map_err(|_| TsafError::BadUtf8(start))?.to_string();
+        let s = std::str::from_utf8(&self.b[start..end])
+            .map_err(|_| TsafError::BadUtf8(start))?
+            .to_string();
         self.pos = end + 1;
         self.strings.push(s.clone());
         Ok(s)
@@ -276,7 +313,10 @@ impl<'a> Reader<'a> {
     fn backref(&mut self) -> Result<String, TsafError> {
         let at = self.pos;
         let i = self.u8()? as usize;
-        self.strings.get(i).cloned().ok_or(TsafError::BadReference { index: i, offset: at })
+        self.strings.get(i).cloned().ok_or(TsafError::BadReference {
+            index: i,
+            offset: at,
+        })
     }
     fn string_token(&mut self) -> Result<String, TsafError> {
         match self.u8()? {
@@ -291,7 +331,10 @@ impl<'a> Reader<'a> {
         let n = self.u32()? as u64;
         // Every element takes at least one byte.
         if n > (self.b.len() - self.pos) as u64 {
-            return Err(TsafError::BadCount { count: n, offset: at });
+            return Err(TsafError::BadCount {
+                count: n,
+                offset: at,
+            });
         }
         Ok(n as usize)
     }
@@ -304,14 +347,23 @@ impl<'a> Reader<'a> {
         Ok(match tag {
             0x08 => Value::Str(self.cstr()?),
             0x05 => Value::Str(self.backref()?),
-            0x02 | 0x0f => Value::Int { tag, value: self.u8()? as u32 },
+            0x02 | 0x0f => Value::Int {
+                tag,
+                value: self.u8()? as u32,
+            },
             0x10 => {
                 self.align(2)?;
-                Value::Int { tag, value: self.u16()? as u32 }
+                Value::Int {
+                    tag,
+                    value: self.u16()? as u32,
+                }
             }
             0x11 => {
                 self.align(4)?;
-                Value::Int { tag, value: self.u32()? }
+                Value::Int {
+                    tag,
+                    value: self.u32()?,
+                }
             }
             0x0d => Value::Bool(true),
             0x0e => Value::Bool(false),
@@ -339,7 +391,10 @@ impl<'a> Reader<'a> {
             0x21 => {
                 let s = self.string_token()?;
                 if self.u8()? != 0 {
-                    return Err(TsafError::UnknownTag { tag: self.b[self.pos - 1], offset: self.pos - 1 });
+                    return Err(TsafError::UnknownTag {
+                        tag: self.b[self.pos - 1],
+                        offset: self.pos - 1,
+                    });
                 }
                 Value::Url(s)
             }
@@ -383,7 +438,12 @@ pub fn decode(b: &[u8]) -> Result<Document, TsafError> {
     if b.len() < HEADER_LEN + 1 || &b[..4] != MAGIC {
         return Err(TsafError::BadMagic);
     }
-    let mut r = Reader { b, pos: 4, strings: Vec::new(), containers: 0 };
+    let mut r = Reader {
+        b,
+        pos: 4,
+        strings: Vec::new(),
+        containers: 0,
+    };
     let v1 = r.u16()?;
     let v2 = r.u16()?;
     let containers = r.u64()?;
@@ -393,12 +453,23 @@ pub fn decode(b: &[u8]) -> Result<Document, TsafError> {
         return Err(TsafError::Trailing(r.pos));
     }
     if r.strings.len() as u64 != nstrings {
-        return Err(TsafError::CountMismatch { field: "string_count", header: nstrings, actual: r.strings.len() as u64 });
+        return Err(TsafError::CountMismatch {
+            field: "string_count",
+            header: nstrings,
+            actual: r.strings.len() as u64,
+        });
     }
     if r.containers != containers {
-        return Err(TsafError::CountMismatch { field: "container_count", header: containers, actual: r.containers });
+        return Err(TsafError::CountMismatch {
+            field: "container_count",
+            header: containers,
+            actual: r.containers,
+        });
     }
-    Ok(Document { version: (v1, v2), root })
+    Ok(Document {
+        version: (v1, v2),
+        root,
+    })
 }
 
 struct Writer {
@@ -420,7 +491,9 @@ impl Writer {
         match self.strings.get(s) {
             Some(&i) => {
                 if i > 0xff {
-                    return Err(TsafError::Unencodable("more than 256 distinct strings".into()));
+                    return Err(TsafError::Unencodable(
+                        "more than 256 distinct strings".into(),
+                    ));
                 }
                 self.out.push(0x05);
                 self.out.push(i as u8);
@@ -450,7 +523,11 @@ impl Writer {
                         self.align(4);
                         self.out.extend_from_slice(&value.to_le_bytes());
                     }
-                    _ => return Err(TsafError::Unencodable(format!("int {value} with tag {tag:#04x}"))),
+                    _ => {
+                        return Err(TsafError::Unencodable(format!(
+                            "int {value} with tag {tag:#04x}"
+                        )))
+                    }
                 }
             }
             Value::Marker(t) => self.out.push(*t),
@@ -491,7 +568,8 @@ impl Writer {
                 self.containers += 1;
                 self.out.push(*tag);
                 self.align(4);
-                self.out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+                self.out
+                    .extend_from_slice(&(items.len() as u32).to_le_bytes());
                 for i in items {
                     self.value(i)?;
                 }
@@ -517,7 +595,11 @@ impl Writer {
 }
 
 pub fn encode(doc: &Document) -> Result<Vec<u8>, TsafError> {
-    let mut w = Writer { out: Vec::with_capacity(256), strings: Default::default(), containers: 0 };
+    let mut w = Writer {
+        out: Vec::with_capacity(256),
+        strings: Default::default(),
+        containers: 0,
+    };
     w.out.extend_from_slice(MAGIC);
     w.out.extend_from_slice(&doc.version.0.to_le_bytes());
     w.out.extend_from_slice(&doc.version.1.to_le_bytes());
@@ -530,14 +612,19 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>, TsafError> {
     // The encoding must decode back to the same document.
     let back = decode(&w.out)?;
     if &back != doc {
-        return Err(TsafError::Unencodable("document is ambiguous in TSAF (anonymous field before a string?)".into()));
+        return Err(TsafError::Unencodable(
+            "document is ambiguous in TSAF (anonymous field before a string?)".into(),
+        ));
     }
     Ok(w.out)
 }
 
 /// True when the blob decodes and re-encodes to exactly the same bytes.
 pub fn is_canonical(b: &[u8]) -> bool {
-    decode(b).ok().and_then(|d| encode(&d).ok()).is_some_and(|e| e == b)
+    decode(b)
+        .ok()
+        .and_then(|d| encode(&d).ok())
+        .is_some_and(|e| e == b)
 }
 
 #[cfg(test)]
@@ -545,12 +632,20 @@ mod tests {
     use super::*;
 
     fn fixtures() -> Vec<(String, Vec<u8>)> {
-        let j: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/djay/tsaf_djay5_published.json")).unwrap();
+        let j: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/djay/tsaf_djay5_published.json"
+        ))
+        .unwrap();
         j["blobs"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|b| (b["collection"].as_str().unwrap().to_string(), hex::decode(b["hex"].as_str().unwrap()).unwrap()))
+            .map(|b| {
+                (
+                    b["collection"].as_str().unwrap().to_string(),
+                    hex::decode(b["hex"].as_str().unwrap()).unwrap(),
+                )
+            })
             .collect()
     }
 
@@ -619,7 +714,13 @@ mod tests {
     fn integer_encoding_convention() {
         assert_eq!(Value::int(0), Value::Marker(0x2d));
         assert_eq!(Value::int(1), Value::Marker(0x2e));
-        assert_eq!(Value::int(7), Value::Int { tag: 0x0f, value: 7 });
+        assert_eq!(
+            Value::int(7),
+            Value::Int {
+                tag: 0x0f,
+                value: 7
+            }
+        );
         let doc = Document {
             version: (3, 3),
             root: Value::Object(Object {
@@ -629,7 +730,13 @@ mod tests {
                     (Some("b".into()), Value::int(70000)),
                     (Some("c".into()), Value::f32(1.5)),
                     (Some("d".into()), Value::Data(vec![1, 2, 3])),
-                    (Some("e".into()), Value::Array { tag: 0x0b, items: vec![Value::Str("a".into()), Value::Str("a".into())] }),
+                    (
+                        Some("e".into()),
+                        Value::Array {
+                            tag: 0x0b,
+                            items: vec![Value::Str("a".into()), Value::Str("a".into())],
+                        },
+                    ),
                 ],
             }),
         };
@@ -642,7 +749,13 @@ mod tests {
     fn ambiguous_documents_are_refused() {
         let doc = Document {
             version: (3, 3),
-            root: Value::Object(Object { class: "C".into(), fields: vec![(None, Value::Str("x".into())), (None, Value::Str("y".into()))] }),
+            root: Value::Object(Object {
+                class: "C".into(),
+                fields: vec![
+                    (None, Value::Str("x".into())),
+                    (None, Value::Str("y".into())),
+                ],
+            }),
         };
         assert!(encode(&doc).is_err());
     }

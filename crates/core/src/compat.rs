@@ -85,7 +85,8 @@ impl CompatRegistry {
     }
 
     pub fn parse(text: &str) -> Result<Self, RegistryError> {
-        let reg: CompatRegistry = serde_json::from_str(text).map_err(|e| RegistryError::Malformed(e.to_string()))?;
+        let reg: CompatRegistry =
+            serde_json::from_str(text).map_err(|e| RegistryError::Malformed(e.to_string()))?;
         for (i, e) in reg.entries.iter().enumerate() {
             for (name, v) in [
                 ("app", &e.app),
@@ -96,7 +97,10 @@ impl CompatRegistry {
                 ("validated_on", &e.validated_on),
             ] {
                 if v.trim().is_empty() || v.contains('*') {
-                    return Err(RegistryError::Invalid(i, format!("{name} must be an exact, non-empty value")));
+                    return Err(RegistryError::Invalid(
+                        i,
+                        format!("{name} must be an exact, non-empty value"),
+                    ));
                 }
             }
         }
@@ -106,7 +110,9 @@ impl CompatRegistry {
     /// Capabilities validated for exactly this source. Empty when any field is
     /// unknown.
     pub fn capabilities_for(&self, src: &SourceInfo) -> CapabilitySet {
-        let Some(version) = src.app_version.as_deref() else { return CapabilitySet::new() };
+        let Some(version) = src.app_version.as_deref() else {
+            return CapabilitySet::new();
+        };
         if src.schema_fingerprint.is_empty() || src.platform.is_empty() {
             return CapabilitySet::new();
         }
@@ -126,7 +132,10 @@ impl CompatRegistry {
     /// Why a source has no write capability, for user-facing messages.
     pub fn explain(&self, src: &SourceInfo) -> String {
         if src.app_version.is_none() {
-            return format!("{} version could not be determined, so writes stay disabled", src.app);
+            return format!(
+                "{} version could not be determined, so writes stay disabled",
+                src.app
+            );
         }
         if self.capabilities_for(src).is_empty() {
             return format!(
@@ -135,7 +144,7 @@ impl CompatRegistry {
                 src.app_version.as_deref().unwrap_or("?"),
                 src.platform,
                 src.app_build.as_deref().map(|b| format!(", build {b}")).unwrap_or_default(),
-                &src.schema_fingerprint.get(..12).unwrap_or(&src.schema_fingerprint)
+                src.schema_fingerprint.get(..12).unwrap_or(&src.schema_fingerprint)
             );
         }
         "validated".into()
@@ -183,7 +192,9 @@ mod tests {
             schema_fingerprint: "abc".into(),
             ..Default::default()
         };
-        assert!(reg.capabilities_for(&src).contains(&Capability::WriteHotCues));
+        assert!(reg
+            .capabilities_for(&src)
+            .contains(&Capability::WriteHotCues));
         src.app_build = Some("101".into());
         assert!(reg.capabilities_for(&src).is_empty());
         src.app_build = Some("100".into());

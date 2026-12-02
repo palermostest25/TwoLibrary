@@ -9,14 +9,22 @@ use std::path::Path;
 /// Write `lib` to `path`. With `leave_wal`, the connection is leaked so that
 /// committed data stays in `-wal` (as exporters leave it), which exercises
 /// the reader's WAL handling.
-pub fn write_db(path: &Path, passphrase: &str, lib: &OneLibrary, leave_wal: bool) -> rusqlite::Result<()> {
+pub fn write_db(
+    path: &Path,
+    passphrase: &str,
+    lib: &OneLibrary,
+    leave_wal: bool,
+) -> rusqlite::Result<()> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "key", passphrase)?;
     conn.pragma_update(None, "journal_mode", "wal")?;
     conn.execute_batch(crate::schema::DDL)?;
     let tx = conn.unchecked_transaction()?;
     {
-        let mut c = tx.prepare(&format!("INSERT INTO content VALUES ({})", vec!["?"; 46].join(",")))?;
+        let mut c = tx.prepare(&format!(
+            "INSERT INTO content VALUES ({})",
+            vec!["?"; 46].join(",")
+        ))?;
         for t in lib.tracks.values() {
             let nz = |v: u32| (v != 0).then_some(v);
             c.execute(rusqlite::params_from_iter([
@@ -68,9 +76,17 @@ pub fn write_db(path: &Path, passphrase: &str, lib: &OneLibrary, leave_wal: bool
                 rusqlite::types::Value::Null,
             ]))?;
         }
-        for (table, rows) in [("genre", &lib.genres), ("label", &lib.labels), ("key", &lib.keys), ("color", &lib.colors), ("image", &lib.images)] {
+        for (table, rows) in [
+            ("genre", &lib.genres),
+            ("label", &lib.labels),
+            ("key", &lib.keys),
+            ("color", &lib.colors),
+            ("image", &lib.images),
+        ] {
             let col = if table == "image" { "path" } else { "name" };
-            let mut st = tx.prepare(&format!("INSERT INTO {table}({table}_id, {col}) VALUES (?, ?)"))?;
+            let mut st = tx.prepare(&format!(
+                "INSERT INTO {table}({table}_id, {col}) VALUES (?, ?)"
+            ))?;
             for (i, n) in rows {
                 st.execute(params![i, n])?;
             }
@@ -93,7 +109,12 @@ pub fn write_db(path: &Path, passphrase: &str, lib: &OneLibrary, leave_wal: bool
         }
         tx.execute(
             "INSERT INTO property VALUES (?, '1000', ?, '2026-12-02', 0, 0)",
-            params![lib.device_name.clone().unwrap_or_else(|| "TWOLIBRARY-TEST".into()), lib.tracks.len() as i64],
+            params![
+                lib.device_name
+                    .clone()
+                    .unwrap_or_else(|| "TWOLIBRARY-TEST".into()),
+                lib.tracks.len() as i64
+            ],
         )?;
     }
     tx.commit()?;
@@ -131,25 +152,50 @@ mod tests {
             warnings: vec![],
         };
         for i in 1..=3u32 {
-            lib.tracks.insert(i, OlTrack {
-                content_id: i,
-                title: format!("Tone {i}"),
-                artist_id: 1,
-                album_id: 1,
-                genre_id: 1,
-                key_id: 1,
-                bpmx100: 12000,
-                length_s: 1,
-                path: format!("/Contents/Tone Generator/Sines/tone{i}.wav"),
-                file_name: format!("tone{i}.wav"),
-                file_type: 11,
-                analysis_path: format!("/PIONEER/USBANLZ/P000/{i:08X}/ANLZ0000.DAT"),
-                date_added: "2026-12-02".into(),
-                ..Default::default()
-            });
+            lib.tracks.insert(
+                i,
+                OlTrack {
+                    content_id: i,
+                    title: format!("Tone {i}"),
+                    artist_id: 1,
+                    album_id: 1,
+                    genre_id: 1,
+                    key_id: 1,
+                    bpmx100: 12000,
+                    length_s: 1,
+                    path: format!("/Contents/Tone Generator/Sines/tone{i}.wav"),
+                    file_name: format!("tone{i}.wav"),
+                    file_type: 11,
+                    analysis_path: format!("/PIONEER/USBANLZ/P000/{i:08X}/ANLZ0000.DAT"),
+                    date_added: "2026-12-02".into(),
+                    ..Default::default()
+                },
+            );
         }
-        lib.playlists.insert(1, OlPlaylist { id: 1, parent: 0, sequence: 1, name: "Folder".into(), attribute: 1, is_folder: true, entries: vec![] });
-        lib.playlists.insert(2, OlPlaylist { id: 2, parent: 1, sequence: 1, name: "Set ü".into(), attribute: 0, is_folder: false, entries: vec![3, 1, 3, 2] });
+        lib.playlists.insert(
+            1,
+            OlPlaylist {
+                id: 1,
+                parent: 0,
+                sequence: 1,
+                name: "Folder".into(),
+                attribute: 1,
+                is_folder: true,
+                entries: vec![],
+            },
+        );
+        lib.playlists.insert(
+            2,
+            OlPlaylist {
+                id: 2,
+                parent: 1,
+                sequence: 1,
+                name: "Set ü".into(),
+                attribute: 0,
+                is_folder: false,
+                entries: vec![3, 1, 3, 2],
+            },
+        );
         lib
     }
 
@@ -172,7 +218,10 @@ mod tests {
             l.logical_digest()
         });
         // The stick's WAL is untouched by reading.
-        assert_eq!(std::fs::read(dir.join("exportLibrary.db-wal")).unwrap(), before);
+        assert_eq!(
+            std::fs::read(dir.join("exportLibrary.db-wal")).unwrap(),
+            before
+        );
         assert!(crate::read(d.path(), &Passphrase("wrong".into())).is_err());
     }
 }

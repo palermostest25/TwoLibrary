@@ -27,21 +27,35 @@ pub fn probe(root: &Path) -> std::io::Result<VolumeInfo> {
     let available = fs4::available_space(root).ok();
     let total = fs4::total_space(root).ok();
     let (identity, fs) = os_probe(root)?;
-    Ok(VolumeInfo { identity, filesystem: fs, total_bytes: total, available_bytes: available })
+    Ok(VolumeInfo {
+        identity,
+        filesystem: fs,
+        total_bytes: total,
+        available_bytes: available,
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
 fn os_probe(root: &Path) -> std::io::Result<(String, Option<String>)> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let c = CString::new(root.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c = CString::new(root.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let name: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    let name: Vec<u8> = st
+        .f_fstypename
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
     let fsid: [i32; 2] = unsafe { std::mem::transmute(st.f_fsid) };
-    Ok((format!("fsid:{:x}:{:x}:{}", fsid[0], fsid[1], st.f_blocks), Some(String::from_utf8_lossy(&name).into_owned())))
+    Ok((
+        format!("fsid:{:x}:{:x}:{}", fsid[0], fsid[1], st.f_blocks),
+        Some(String::from_utf8_lossy(&name).into_owned()),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -49,7 +63,8 @@ fn os_probe(root: &Path) -> std::io::Result<(String, Option<String>)> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let c = CString::new(root.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c = CString::new(root.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return Err(std::io::Error::last_os_error());
@@ -81,13 +96,25 @@ fn os_probe(root: &Path) -> std::io::Result<(String, Option<String>)> {
     let mut serial: u32 = 0;
     let mut fsname = [0u16; 64];
     let ok = unsafe {
-        GetVolumeInformationW(vol.as_ptr(), std::ptr::null_mut(), 0, &mut serial, std::ptr::null_mut(), std::ptr::null_mut(), fsname.as_mut_ptr(), fsname.len() as u32)
+        GetVolumeInformationW(
+            vol.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fsname.as_mut_ptr(),
+            fsname.len() as u32,
+        )
     };
     if ok == 0 {
         return Err(std::io::Error::last_os_error());
     }
     let end = fsname.iter().position(|c| *c == 0).unwrap_or(fsname.len());
-    Ok((format!("serial:{serial:08x}"), Some(String::from_utf16_lossy(&fsname[..end]))))
+    Ok((
+        format!("serial:{serial:08x}"),
+        Some(String::from_utf16_lossy(&fsname[..end])),
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]

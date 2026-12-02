@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 pub enum DbError {
     #[error("{0} does not exist or is not a regular file")]
     Missing(PathBuf),
-    #[error("{0} is not a readable database (wrong passphrase, wrong cipher settings, or not SQLite)")]
+    #[error(
+        "{0} is not a readable database (wrong passphrase, wrong cipher settings, or not SQLite)"
+    )]
     NotADatabase(PathBuf),
     #[error("database files kept changing while being copied; is another program writing to {0}?")]
     Unstable(PathBuf),
@@ -68,15 +70,20 @@ fn apply_key(conn: &Connection, key: Option<&Passphrase>) -> Result<(), DbError>
 }
 
 fn validate_open(conn: &Connection, path: &Path) -> Result<(), DbError> {
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-        .map(|_| ())
-        .map_err(|_| DbError::NotADatabase(path.to_path_buf()))
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|_| ())
+    .map_err(|_| DbError::NotADatabase(path.to_path_buf()))
 }
 
 /// Open a vendor database for reading only.
 pub fn open_read_only(path: &Path, key: Option<&Passphrase>) -> Result<Connection, DbError> {
     check_regular(path)?;
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
     apply_key(&conn, key)?;
     validate_open(&conn, path)?;
     conn.pragma_update(None, "query_only", 1)?;
@@ -87,7 +94,10 @@ pub fn open_read_only(path: &Path, key: Option<&Passphrase>) -> Result<Connectio
 /// application is closed and must hold the per-library write lock.
 pub fn open_read_write(path: &Path, key: Option<&Passphrase>) -> Result<Connection, DbError> {
     check_regular(path)?;
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
     apply_key(&conn, key)?;
     validate_open(&conn, path)?;
     conn.busy_timeout(std::time::Duration::from_secs(2))?;
@@ -106,8 +116,18 @@ pub fn schema_fingerprint(conn: &Connection) -> Result<String, DbError> {
         h.update(format!("{ty}\x1f{name}\x1f{tbl}\x1e").as_bytes());
         if ty == "table" {
             let cols: Vec<(String, String, i64, i64)> = conn
-                .prepare(&format!("PRAGMA table_info(\"{}\")", name.replace('"', "\"\"")))?
-                .query_map([], |r| Ok((r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get(3)?, r.get(5)?)))?
+                .prepare(&format!(
+                    "PRAGMA table_info(\"{}\")",
+                    name.replace('"', "\"\"")
+                ))?
+                .query_map([], |r| {
+                    Ok((
+                        r.get(1)?,
+                        r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        r.get(3)?,
+                        r.get(5)?,
+                    ))
+                })?
                 .collect::<Result<_, _>>()?;
             for (c, t, nn, pk) in cols {
                 h.update(format!("  {c}\x1f{t}\x1f{nn}\x1f{pk}\x1e").as_bytes());
@@ -119,13 +139,20 @@ pub fn schema_fingerprint(conn: &Connection) -> Result<String, DbError> {
 
 pub fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, DbError> {
     Ok(conn
-        .prepare(&format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\"")))?
+        .prepare(&format!(
+            "PRAGMA table_info(\"{}\")",
+            table.replace('"', "\"\"")
+        ))?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<Result<_, _>>()?)
 }
 
 pub fn has_table(conn: &Connection, table: &str) -> Result<bool, DbError> {
-    Ok(conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [table], |r| r.get::<_, i64>(0))? > 0)
+    Ok(conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        [table],
+        |r| r.get::<_, i64>(0),
+    )? > 0)
 }
 
 pub fn quick_check(conn: &Connection) -> Result<(), DbError> {
@@ -169,7 +196,10 @@ fn set_members(db: &Path) -> Vec<PathBuf> {
 }
 
 fn hash_set(files: &[PathBuf]) -> std::io::Result<Vec<(PathBuf, String)>> {
-    files.iter().map(|f| Ok((f.clone(), sha256_file(f)?))).collect()
+    files
+        .iter()
+        .map(|f| Ok((f.clone(), sha256_file(f)?)))
+        .collect()
 }
 
 /// Byte-exact copy of `db` and its `-wal`/`-shm`/`-journal` siblings into
@@ -195,12 +225,20 @@ pub fn copy_db_set(db: &Path, dest_dir: &Path, attempts: u32) -> Result<DbFileSe
             if &copied != h {
                 ok = false;
             }
-            files.push(CopiedFile { name, size, sha256: copied });
+            files.push(CopiedFile {
+                name,
+                size,
+                sha256: copied,
+            });
         }
         let after = hash_set(&set_members(db))?;
         if ok && after == before {
             crate::fsio::fsync_dir(dest_dir)?;
-            return Ok(DbFileSet { dir: dest_dir.to_path_buf(), db_name: db.file_name().unwrap().to_string_lossy().to_string(), files });
+            return Ok(DbFileSet {
+                dir: dest_dir.to_path_buf(),
+                db_name: db.file_name().unwrap().to_string_lossy().to_string(),
+                files,
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -217,7 +255,9 @@ pub struct PrivateSnapshot {
 }
 
 pub fn private_snapshot(db: &Path, key: Option<&Passphrase>) -> Result<PrivateSnapshot, DbError> {
-    let dir = tempfile::Builder::new().prefix("twolibrary-snap-").tempdir()?;
+    let dir = tempfile::Builder::new()
+        .prefix("twolibrary-snap-")
+        .tempdir()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -225,11 +265,18 @@ pub fn private_snapshot(db: &Path, key: Option<&Passphrase>) -> Result<PrivateSn
     }
     let files = copy_db_set(db, dir.path(), 5)?;
     let path = files.db_path();
-    let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
     apply_key(&conn, key)?;
     validate_open(&conn, &path)?;
     conn.pragma_update(None, "query_only", 1)?;
-    Ok(PrivateSnapshot { conn, files, _dir: dir })
+    Ok(PrivateSnapshot {
+        conn,
+        files,
+        _dir: dir,
+    })
 }
 
 /// Online backup of a plain SQLite database into `dest`.
@@ -253,7 +300,10 @@ mod tests {
             c.pragma_update(None, "key", k).unwrap();
         }
         c.pragma_update(None, "journal_mode", "wal").unwrap();
-        c.execute_batch("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t(b) VALUES('x');").unwrap();
+        c.execute_batch(
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t(b) VALUES('x');",
+        )
+        .unwrap();
         // Leave the connection open so the WAL is not checkpointed.
         std::mem::forget(c);
     }
@@ -267,13 +317,19 @@ mod tests {
         let before = sha256_file(&db).unwrap();
         let wal_before = sha256_file(&with_suffix(&db, "-wal")).unwrap();
         let snap = private_snapshot(&db, None).unwrap();
-        let n: i64 = snap.conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+        let n: i64 = snap
+            .conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
         assert_eq!(sha256_file(&db).unwrap(), before);
         assert_eq!(sha256_file(&with_suffix(&db, "-wal")).unwrap(), wal_before);
         let ro = open_read_only(&db, None).unwrap();
         assert!(ro.execute("INSERT INTO t(b) VALUES('y')", []).is_err());
-        assert_eq!(schema_fingerprint(&ro).unwrap(), schema_fingerprint(&snap.conn).unwrap());
+        assert_eq!(
+            schema_fingerprint(&ro).unwrap(),
+            schema_fingerprint(&snap.conn).unwrap()
+        );
     }
 
     #[test]
@@ -282,11 +338,20 @@ mod tests {
         let db = d.path().join("e.db");
         make(&db, Some("test-passphrase"));
         assert!(!is_plain_sqlite(&db).unwrap());
-        assert!(matches!(open_read_only(&db, None), Err(DbError::NotADatabase(_))));
-        assert!(matches!(open_read_only(&db, Some(&Passphrase("nope".into()))), Err(DbError::NotADatabase(_))));
+        assert!(matches!(
+            open_read_only(&db, None),
+            Err(DbError::NotADatabase(_))
+        ));
+        assert!(matches!(
+            open_read_only(&db, Some(&Passphrase("nope".into()))),
+            Err(DbError::NotADatabase(_))
+        ));
         let k = Passphrase("test-passphrase".into());
         let s = private_snapshot(&db, Some(&k)).unwrap();
-        let n: i64 = s.conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+        let n: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
         assert_eq!(format!("{k:?}"), "Passphrase(<15 chars>)");
     }

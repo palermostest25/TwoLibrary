@@ -19,12 +19,18 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use twolibrary_core::cue::{Cue, CueColor, CueKind};
-use twolibrary_core::model::{Availability, LibrarySnapshot, Playlist, PlaylistEntry, PlaylistKind, Side, SourceInfo, Track};
+use twolibrary_core::model::{
+    Availability, LibrarySnapshot, Playlist, PlaylistEntry, PlaylistKind, Side, SourceInfo, Track,
+};
 use twolibrary_core::paths::normalize_location;
 use twolibrary_platform::sqlite::{has_table, schema_fingerprint, table_columns, DbError};
 
 pub const TITLE_IDS: &str = "mediaItemTitleIDs";
-pub const LOCATIONS: [&str; 3] = ["localMediaItemLocations", "mediaItemLocations", "globalMediaItemLocations"];
+pub const LOCATIONS: [&str; 3] = [
+    "localMediaItemLocations",
+    "mediaItemLocations",
+    "globalMediaItemLocations",
+];
 pub const ANALYZED: &str = "mediaItemAnalyzedData";
 pub const PLAYLISTS: &str = "mediaItemPlaylists";
 pub const PLAYLIST_ITEMS: &str = "mediaItemPlaylistItems";
@@ -65,18 +71,27 @@ pub struct DjayRead {
 
 fn rows(conn: &Connection, collection: &str) -> rusqlite::Result<Vec<(String, Vec<u8>)>> {
     conn.prepare("SELECT key, data FROM database2 WHERE collection = ?1")?
-        .query_map([collection], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default())))?
+        .query_map([collection], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+            ))
+        })?
         .collect()
 }
 
 pub fn validate_schema(conn: &Connection) -> Result<(), DjayError> {
     if !has_table(conn, "database2")? {
-        return Err(DjayError::NotALibrary("no database2 table (not a YapDatabase store)".into()));
+        return Err(DjayError::NotALibrary(
+            "no database2 table (not a YapDatabase store)".into(),
+        ));
     }
     let cols = table_columns(conn, "database2")?;
     for c in ["rowid", "collection", "key", "data", "metadata"] {
         if !cols.iter().any(|x| x == c) {
-            return Err(DjayError::NotALibrary(format!("database2 lacks column {c}")));
+            return Err(DjayError::NotALibrary(format!(
+                "database2 lacks column {c}"
+            )));
         }
     }
     Ok(())
@@ -98,17 +113,31 @@ pub fn cue_from_object(o: &Object) -> Option<Cue> {
     for (k, v) in &o.fields {
         let known = k.as_deref().is_some_and(|k| CUE_FIELDS.contains(&k));
         if !known {
-            native.insert(format!("djay.{}", k.as_deref().unwrap_or("_")), format!("{v:?}"));
+            native.insert(
+                format!("djay.{}", k.as_deref().unwrap_or("_")),
+                format!("{v:?}"),
+            );
         }
     }
     let is_loop = end >= 0.0 && end > time;
     Some(Cue {
-        kind: if is_loop { CueKind::HotLoop } else { CueKind::HotCue },
+        kind: if is_loop {
+            CueKind::HotLoop
+        } else {
+            CueKind::HotCue
+        },
         slot: Some(number as u8),
         start_us: (time * 1e6).round() as i64,
         end_us: is_loop.then(|| (end * 1e6).round() as i64),
         label: o.str("comment").map(String::from).filter(|s| !s.is_empty()),
-        color: o.get("colorIndex").and_then(|v| v.as_int()).map(|i| CueColor { palette: "djay.colorIndex".into(), value: i, rgb: None }),
+        color: o
+            .get("colorIndex")
+            .and_then(|v| v.as_int())
+            .map(|i| CueColor {
+                palette: "djay.colorIndex".into(),
+                value: i,
+                rgb: None,
+            }),
         source_key: None,
         native,
     })
@@ -121,7 +150,11 @@ pub fn cues_of(doc: &tsaf::Document) -> Option<Vec<Cue>> {
     }
     match root.get("cuePoints") {
         None => Some(vec![]),
-        Some(v) => v.as_items()?.iter().map(|c| c.as_object().and_then(cue_from_object)).collect(),
+        Some(v) => v
+            .as_items()?
+            .iter()
+            .map(|c| c.as_object().and_then(cue_from_object))
+            .collect(),
     }
 }
 
@@ -165,24 +198,46 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
     for (key, b) in rows(conn, TITLE_IDS)? {
         if let Some(d) = decode(TITLE_IDS, &key, &b) {
             if let Some(o) = d.root.as_object() {
-                let t = tracks.entry(key.clone()).or_insert_with(|| Track { native_id: key.clone(), ..Default::default() });
+                let t = tracks.entry(key.clone()).or_insert_with(|| Track {
+                    native_id: key.clone(),
+                    ..Default::default()
+                });
                 t.title = o.str("title").map(String::from);
                 t.artist = o.str("artist").map(String::from);
                 t.album = o.str("album").map(String::from);
-                t.duration_ms = o.get("duration").and_then(|v| v.as_f64()).filter(|d| d.is_finite() && *d >= 0.0).map(|d| (d * 1000.0).round() as u64);
+                t.duration_ms = o
+                    .get("duration")
+                    .and_then(|v| v.as_f64())
+                    .filter(|d| d.is_finite() && *d >= 0.0)
+                    .map(|d| (d * 1000.0).round() as u64);
             }
         }
     }
     for coll in LOCATIONS {
         for (key, b) in rows(conn, coll)? {
-            let Some(d) = decode(coll, &key, &b) else { continue };
-            let Some(o) = d.root.as_object() else { continue };
-            let t = tracks.entry(key.clone()).or_insert_with(|| Track { native_id: key.clone(), ..Default::default() });
+            let Some(d) = decode(coll, &key, &b) else {
+                continue;
+            };
+            let Some(o) = d.root.as_object() else {
+                continue;
+            };
+            let t = tracks.entry(key.clone()).or_insert_with(|| Track {
+                native_id: key.clone(),
+                ..Default::default()
+            });
             if t.title.is_none() {
-                if let Some(tid) = o.get("titleIDs").and_then(|v| v.as_items()).and_then(|i| i.first()).and_then(|v| v.as_object()) {
+                if let Some(tid) = o
+                    .get("titleIDs")
+                    .and_then(|v| v.as_items())
+                    .and_then(|i| i.first())
+                    .and_then(|v| v.as_object())
+                {
                     t.title = tid.str("title").map(String::from);
                     t.artist = tid.str("artist").map(String::from);
-                    t.duration_ms = tid.get("duration").and_then(|v| v.as_f64()).map(|d| (d * 1000.0).round() as u64);
+                    t.duration_ms = tid
+                        .get("duration")
+                        .and_then(|v| v.as_f64())
+                        .map(|d| (d * 1000.0).round() as u64);
                 }
             }
             let (url, provider) = first_file_url(o);
@@ -194,7 +249,12 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
                 }
             } else if provider && t.location_raw.is_none() {
                 t.is_streaming = true;
-                t.location_raw = o.get("sourceURIs").and_then(|v| v.as_items()).and_then(|i| i.first()).and_then(|v| v.as_str()).map(String::from);
+                t.location_raw = o
+                    .get("sourceURIs")
+                    .and_then(|v| v.as_items())
+                    .and_then(|i| i.first())
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
             }
         }
     }
@@ -229,7 +289,9 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
                 cues.insert(key, list);
             }
             None => {
-                snap.warnings.push(format!("cue record {key} has an unknown shape; its cues are not synced"));
+                snap.warnings.push(format!(
+                    "cue record {key} has an unknown shape; its cues are not synced"
+                ));
                 cues.remove(&key);
             }
         }
@@ -238,24 +300,41 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
     // Playlists
     let mut items: HashMap<String, (String, String, bool)> = HashMap::new(); // uuid -> (playlist, track, canonical)
     for (key, b) in rows(conn, PLAYLIST_ITEMS)? {
-        let Some(d) = decode(PLAYLIST_ITEMS, &key, &b) else { continue };
+        let Some(d) = decode(PLAYLIST_ITEMS, &key, &b) else {
+            continue;
+        };
         if let Some(o) = d.root.as_object() {
             if let (Some(p), Some(t)) = (o.str("playlistUUID"), o.str("mediaItemUUID")) {
-                let known = o.fields.iter().all(|(k, _)| k.as_deref().is_some_and(|k| ITEM_FIELDS.contains(&k)));
-                items.insert(key.clone(), (p.to_string(), t.to_string(), known && tsaf::is_canonical(&b)));
+                let known = o
+                    .fields
+                    .iter()
+                    .all(|(k, _)| k.as_deref().is_some_and(|k| ITEM_FIELDS.contains(&k)));
+                items.insert(
+                    key.clone(),
+                    (
+                        p.to_string(),
+                        t.to_string(),
+                        known && tsaf::is_canonical(&b),
+                    ),
+                );
             }
         }
     }
     let mut raw: Vec<(String, Object, bool)> = Vec::new();
     for (key, b) in rows(conn, PLAYLISTS)? {
-        let Some(d) = decode(PLAYLISTS, &key, &b) else { continue };
+        let Some(d) = decode(PLAYLISTS, &key, &b) else {
+            continue;
+        };
         if let Value::Object(o) = d.root {
             let canonical = tsaf::is_canonical(&b);
             raw.push((key, o, canonical));
         }
     }
     let ids: BTreeSet<String> = raw.iter().map(|(k, _, _)| k.clone()).collect();
-    let parents: BTreeSet<String> = raw.iter().filter_map(|(_, o, _)| o.str("parentUUID").map(String::from)).collect();
+    let parents: BTreeSet<String> = raw
+        .iter()
+        .filter_map(|(_, o, _)| o.str("parentUUID").map(String::from))
+        .collect();
     for (i, (key, o, canonical)) in raw.iter().enumerate() {
         let parent_raw = o.str("parentUUID").map(String::from);
         if let Some(p) = &parent_raw {
@@ -263,7 +342,12 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         }
         let ty = o.get("type").and_then(|v| v.as_int());
         let mut reason = None;
-        let unknown: Vec<String> = o.fields.iter().filter_map(|(k, _)| k.clone()).filter(|k| !PLAYLIST_FIELDS.contains(&k.as_str())).collect();
+        let unknown: Vec<String> = o
+            .fields
+            .iter()
+            .filter_map(|(k, _)| k.clone())
+            .filter(|k| !PLAYLIST_FIELDS.contains(&k.as_str()))
+            .collect();
         if !unknown.is_empty() {
             reason = Some(format!("unknown fields {}", unknown.join(", ")));
         }
@@ -289,12 +373,19 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
                 match items.get(u) {
                     Some((p, t, ok)) if p == key => {
                         if !ok {
-                            reason.get_or_insert_with(|| "an entry record has an unknown shape".into());
+                            reason.get_or_insert_with(|| {
+                                "an entry record has an unknown shape".into()
+                            });
                         }
-                        entries.push(PlaylistEntry { occurrence_id: u.to_string(), track_native_id: t.clone() });
+                        entries.push(PlaylistEntry {
+                            occurrence_id: u.to_string(),
+                            track_native_id: t.clone(),
+                        });
                     }
                     _ => {
-                        reason.get_or_insert_with(|| "an entry refers to a missing item record".into());
+                        reason.get_or_insert_with(|| {
+                            "an entry refers to a missing item record".into()
+                        });
                     }
                 }
             }
@@ -320,7 +411,11 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         facts.yap_snapshot = conn
-            .query_row("SELECT data FROM yap2 WHERE extension = '' AND key = 'snapshot'", [], |r| r.get::<_, rusqlite::types::Value>(0))
+            .query_row(
+                "SELECT data FROM yap2 WHERE extension = '' AND key = 'snapshot'",
+                [],
+                |r| r.get::<_, rusqlite::types::Value>(0),
+            )
             .ok()
             .and_then(|v| match v {
                 rusqlite::types::Value::Integer(i) => Some(i),
@@ -336,13 +431,18 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
     facts.records_undecodable = bad;
     if bad > 0 {
         snap.availability = Availability::Partial;
-        snap.warnings.push(format!("{bad} records could not be decoded and were skipped (library treated as partial)"));
+        snap.warnings.push(format!(
+            "{bad} records could not be decoded and were skipped (library treated as partial)"
+        ));
     }
     snap.tracks = tracks;
     snap.cues = cues;
     tx.finish()?;
     snap.seal();
-    Ok(DjayRead { snapshot: snap, facts })
+    Ok(DjayRead {
+        snapshot: snap,
+        facts,
+    })
 }
 
 /// Read from a path: live library opened read-only.

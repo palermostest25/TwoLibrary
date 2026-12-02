@@ -24,5 +24,10 @@ pub fn snapshot_digest(s: &LibrarySnapshot) -> String {
         cues: &'a std::collections::BTreeMap<String, Vec<crate::cue::Cue>>,
         playlists: &'a std::collections::BTreeMap<String, crate::model::Playlist>,
     }
-    json_digest(&View { side: s.side, tracks: &s.tracks, cues: &s.cues, playlists: &s.playlists })
+    json_digest(&View {
+        side: s.side,
+        tracks: &s.tracks,
+        cues: &s.cues,
+        playlists: &s.playlists,
+    })
 }

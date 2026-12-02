@@ -22,9 +22,15 @@ pub fn fsync_dir(dir: &Path) -> io::Result<()> {
 /// Write `data` to `path` atomically: temp file in the same directory, fsync,
 /// rename, fsync directory.
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::Builder::new().prefix(".twolibrary-").suffix(".tmp").tempfile_in(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".twolibrary-")
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
@@ -35,7 +41,10 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
 pub fn copy_synced(src: &Path, dst: &Path) -> io::Result<u64> {
     let meta = fs::symlink_metadata(src)?;
     if !meta.file_type().is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a regular file", src.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", src.display()),
+        ));
     }
     if let Some(d) = dst.parent() {
         fs::create_dir_all(d)?;
@@ -103,7 +112,10 @@ pub fn contained(root: &Path, rel: &str) -> io::Result<PathBuf> {
     if resolved.starts_with(&root_c) {
         Ok(candidate)
     } else {
-        Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{rel} escapes {}", root.display())))
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{rel} escapes {}", root.display()),
+        ))
     }
 }
 

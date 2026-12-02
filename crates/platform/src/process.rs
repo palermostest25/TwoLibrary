@@ -48,8 +48,15 @@ pub fn matches(app: DjApp, name_or_path: &str) -> bool {
             file == "rekordbox" || file == "rekordbox.exe"
         }
         DjApp::Djay => {
-            matches!(file, "djay pro" | "djay pro.exe" | "djay.exe" | "djay" | "djay pro ai" | "djay pro ai.exe")
-                || l.contains("djay pro.app/contents/macos/")
+            matches!(
+                file,
+                "djay pro"
+                    | "djay pro.exe"
+                    | "djay.exe"
+                    | "djay"
+                    | "djay pro ai"
+                    | "djay pro ai.exe"
+            ) || l.contains("djay pro.app/contents/macos/")
                 || l.contains("djay.app/contents/macos/")
         }
     }
@@ -59,22 +66,30 @@ pub struct SystemProbe;
 
 impl ProcessProbe for SystemProbe {
     fn running(&self, app: DjApp) -> Result<Vec<RunningProcess>, ProbeError> {
-        let mut sys = System::new_with_specifics(RefreshKind::nothing()).map_err(|e| ProbeError(e.to_string()))?;
+        let mut sys = System::new_with_specifics(RefreshKind::nothing())
+            .map_err(|e| ProbeError(e.to_string()))?;
         let n = sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
         );
         if n == 0 && sys.processes().is_empty() {
-            return Err(ProbeError("process table is empty (insufficient permission?)".into()));
+            return Err(ProbeError(
+                "process table is empty (insufficient permission?)".into(),
+            ));
         }
         Ok(sys
             .processes()
             .values()
             .filter(|p| {
-                matches(app, &p.name().to_string_lossy()) || p.exe().is_some_and(|e| matches(app, &e.to_string_lossy()))
+                matches(app, &p.name().to_string_lossy())
+                    || p.exe().is_some_and(|e| matches(app, &e.to_string_lossy()))
             })
-            .map(|p| RunningProcess { pid: p.pid().as_u32(), name: p.name().to_string_lossy().into_owned(), exe: p.exe().map(PathBuf::from) })
+            .map(|p| RunningProcess {
+                pid: p.pid().as_u32(),
+                name: p.name().to_string_lossy().into_owned(),
+                exe: p.exe().map(PathBuf::from),
+            })
             .collect())
     }
 }
@@ -92,7 +107,11 @@ impl ProcessProbe for FixedProbe {
             DjApp::Djay => &self.djay,
         };
         match r {
-            Ok(true) => Ok(vec![RunningProcess { pid: 1, name: format!("{app:?}"), exe: None }]),
+            Ok(true) => Ok(vec![RunningProcess {
+                pid: 1,
+                name: format!("{app:?}"),
+                exe: None,
+            }]),
             Ok(false) => Ok(vec![]),
             Err(e) => Err(ProbeError(e.clone())),
         }
@@ -103,7 +122,11 @@ impl ProcessProbe for FixedProbe {
 pub fn launch(app_path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("/usr/bin/open").arg("-a").arg(app_path).spawn().map(|_| ())
+        std::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(app_path)
+            .spawn()
+            .map(|_| ())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -117,10 +140,22 @@ mod tests {
 
     #[test]
     fn name_matching() {
-        assert!(matches(DjApp::Djay, "/Applications/djay Pro.app/Contents/MacOS/djay Pro"));
-        assert!(matches(DjApp::Djay, "C:\\Program Files\\Algoriddim\\djay Pro\\djay.exe"));
-        assert!(!matches(DjApp::Djay, "/Applications/djaySync.app/Contents/MacOS/djaySync"));
-        assert!(matches(DjApp::Rekordbox, "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox"));
+        assert!(matches(
+            DjApp::Djay,
+            "/Applications/djay Pro.app/Contents/MacOS/djay Pro"
+        ));
+        assert!(matches(
+            DjApp::Djay,
+            "C:\\Program Files\\Algoriddim\\djay Pro\\djay.exe"
+        ));
+        assert!(!matches(
+            DjApp::Djay,
+            "/Applications/djaySync.app/Contents/MacOS/djaySync"
+        ));
+        assert!(matches(
+            DjApp::Rekordbox,
+            "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox"
+        ));
         assert!(matches(DjApp::Rekordbox, "rekordbox.exe"));
         assert!(!matches(DjApp::Rekordbox, "rekordboxAgent"));
         assert!(!matches(DjApp::Rekordbox, "TwoLibrary"));

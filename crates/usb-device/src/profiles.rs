@@ -43,15 +43,31 @@ pub fn xdj_rr() -> HardwareProfile {
         id: "xdj-rr",
         name: "Pioneer DJ XDJ-RR",
         as_of: "2026-12-02",
-        reads_device_library: Claim { value: true, evidence: Evidence::ManufacturerDocumented, source: NOTICE },
-        reads_onelibrary: Claim { value: false, evidence: Evidence::ManufacturerDocumented, source: NOTICE },
-        hot_cue_slots: Claim { value: None, evidence: Evidence::Unknown, source: "not measured; check on the unit" },
+        reads_device_library: Claim {
+            value: true,
+            evidence: Evidence::ManufacturerDocumented,
+            source: NOTICE,
+        },
+        reads_onelibrary: Claim {
+            value: false,
+            evidence: Evidence::ManufacturerDocumented,
+            source: NOTICE,
+        },
+        hot_cue_slots: Claim {
+            value: None,
+            evidence: Evidence::Unknown,
+            source: "not measured; check on the unit",
+        },
         audio_extensions: Claim {
             value: &["mp3", "m4a", "aac", "wav", "aif", "aiff"],
             evidence: Evidence::Reported,
             source: "XDJ-RR operating instructions (unverified by TwoLibrary)",
         },
-        recommended_filesystem: Claim { value: "FAT32 (MBR)", evidence: Evidence::Reported, source: "common practice; verify with the unit" },
+        recommended_filesystem: Claim {
+            value: "FAT32 (MBR)",
+            evidence: Evidence::Reported,
+            source: "common practice; verify with the unit",
+        },
         status: "experimental: no physical XDJ-RR test recorded",
     }
 }
@@ -61,11 +77,31 @@ pub fn generic_legacy() -> HardwareProfile {
         id: "legacy",
         name: "Players that read the Device Library (export.pdb)",
         as_of: "2026-12-02",
-        reads_device_library: Claim { value: true, evidence: Evidence::ManufacturerDocumented, source: NOTICE },
-        reads_onelibrary: Claim { value: false, evidence: Evidence::Unknown, source: "depends on model and firmware" },
-        hot_cue_slots: Claim { value: None, evidence: Evidence::Unknown, source: "depends on model" },
-        audio_extensions: Claim { value: &["mp3", "m4a", "wav", "aif", "aiff"], evidence: Evidence::Reported, source: "varies by model" },
-        recommended_filesystem: Claim { value: "FAT32", evidence: Evidence::Reported, source: "common practice" },
+        reads_device_library: Claim {
+            value: true,
+            evidence: Evidence::ManufacturerDocumented,
+            source: NOTICE,
+        },
+        reads_onelibrary: Claim {
+            value: false,
+            evidence: Evidence::Unknown,
+            source: "depends on model and firmware",
+        },
+        hot_cue_slots: Claim {
+            value: None,
+            evidence: Evidence::Unknown,
+            source: "depends on model",
+        },
+        audio_extensions: Claim {
+            value: &["mp3", "m4a", "wav", "aif", "aiff"],
+            evidence: Evidence::Reported,
+            source: "varies by model",
+        },
+        recommended_filesystem: Claim {
+            value: "FAT32",
+            evidence: Evidence::Reported,
+            source: "common practice",
+        },
         status: "experimental",
     }
 }

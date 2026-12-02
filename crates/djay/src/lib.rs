@@ -25,7 +25,9 @@ pub fn source_info(db: &Path) -> SourceInfo {
         platform: twolibrary_platform::platform_id(),
         schema_fingerprint: String::new(),
         db_path: canonical.to_string_lossy().into_owned(),
-        instance_id: twolibrary_core::digest::sha256_hex(canonical.to_string_lossy().as_bytes())[..16].to_string(),
+        instance_id: twolibrary_core::digest::sha256_hex(canonical.to_string_lossy().as_bytes())
+            [..16]
+            .to_string(),
     }
 }
 

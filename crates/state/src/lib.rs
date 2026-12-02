@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS compatibility_caps (side TEXT NOT NULL, instance_id T
 ";
 
 pub fn now() -> String {
-    time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
 }
 
 pub struct Store {
@@ -113,7 +115,12 @@ impl Store {
 
     // Settings ---------------------------------------------------------------
     pub fn get_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let v: Option<String> = self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+        let v: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
         Ok(match v {
             Some(s) => Some(serde_json::from_str(&s)?),
             None => None,
@@ -146,19 +153,34 @@ impl Store {
     pub fn last_snapshot(&self, side: Side, instance: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT revision_digest FROM snapshots WHERE side=?1 AND instance_id=?2", params![side.as_str(), instance], |r| r.get(0))
+            .query_row(
+                "SELECT revision_digest FROM snapshots WHERE side=?1 AND instance_id=?2",
+                params![side.as_str(), instance],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
     // Track mappings ---------------------------------------------------------
     pub fn track_mappings(&self) -> Result<Vec<TrackMapping>> {
         let mut st = self.conn.prepare("SELECT canonical, side, native_id, verified, method FROM native_track_map ORDER BY canonical")?;
-        let rows: Vec<(String, String, String, i64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<std::result::Result<_, _>>()?;
+        let rows: Vec<(String, String, String, i64, String)> = st
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
         let mut out: Vec<TrackMapping> = Vec::new();
         for (c, side, native, verified, method) in rows {
             let id = Uuid::parse_str(&c).unwrap_or_default();
             if out.last().map(|m| m.canonical_id) != Some(id) {
-                out.push(TrackMapping { canonical_id: id, rekordbox: None, djay: None, verified: verified != 0, method: serde_json::from_str(&format!("\"{method}\"")).unwrap_or(MatchMethod::ExistingMapping) });
+                out.push(TrackMapping {
+                    canonical_id: id,
+                    rekordbox: None,
+                    djay: None,
+                    verified: verified != 0,
+                    method: serde_json::from_str(&format!("\"{method}\""))
+                        .unwrap_or(MatchMethod::ExistingMapping),
+                });
             }
             let m = out.last_mut().unwrap();
             m.verified &= verified != 0;
@@ -173,8 +195,13 @@ impl Store {
     pub fn save_track_mappings(&mut self, maps: &[TrackMapping]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for m in maps {
-            tx.execute("INSERT OR IGNORE INTO tracks VALUES (?1, ?2)", params![m.canonical_id.to_string(), now()])?;
-            let method = serde_json::to_string(&m.method)?.trim_matches('"').to_string();
+            tx.execute(
+                "INSERT OR IGNORE INTO tracks VALUES (?1, ?2)",
+                params![m.canonical_id.to_string(), now()],
+            )?;
+            let method = serde_json::to_string(&m.method)?
+                .trim_matches('"')
+                .to_string();
             for (side, native) in [(Side::Rekordbox, &m.rekordbox), (Side::Djay, &m.djay)] {
                 if let Some(n) = native {
                     tx.execute(
@@ -189,13 +216,18 @@ impl Store {
     }
 
     pub fn add_file_alias(&self, canonical: Uuid, path_key: &str) -> Result<()> {
-        self.conn.execute("INSERT OR IGNORE INTO file_aliases VALUES (?1, ?2)", params![canonical.to_string(), path_key])?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO file_aliases VALUES (?1, ?2)",
+            params![canonical.to_string(), path_key],
+        )?;
         Ok(())
     }
 
     // Playlist mappings ------------------------------------------------------
     pub fn playlist_mappings(&self) -> Result<Vec<PlaylistMapping>> {
-        let mut st = self.conn.prepare("SELECT canonical, rekordbox, djay, confirmed FROM playlists ORDER BY canonical")?;
+        let mut st = self.conn.prepare(
+            "SELECT canonical, rekordbox, djay, confirmed FROM playlists ORDER BY canonical",
+        )?;
         let v = st
             .query_map([], |r| {
                 Ok(PlaylistMapping {
@@ -224,15 +256,25 @@ impl Store {
     // Baselines --------------------------------------------------------------
     pub fn baseline(&self) -> Result<Baseline> {
         let mut b = Baseline::default();
-        let mut st = self.conn.prepare("SELECT canonical, json FROM cue_baselines")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT canonical, json FROM cue_baselines")?;
         for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (c, j) = r?;
-            b.cues.insert(Uuid::parse_str(&c).unwrap_or_default(), serde_json::from_str::<CueBaseline>(&j)?);
+            b.cues.insert(
+                Uuid::parse_str(&c).unwrap_or_default(),
+                serde_json::from_str::<CueBaseline>(&j)?,
+            );
         }
-        let mut st = self.conn.prepare("SELECT canonical, json FROM playlist_entries")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT canonical, json FROM playlist_entries")?;
         for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (c, j) = r?;
-            b.playlists.insert(Uuid::parse_str(&c).unwrap_or_default(), serde_json::from_str::<PlaylistBaseline>(&j)?);
+            b.playlists.insert(
+                Uuid::parse_str(&c).unwrap_or_default(),
+                serde_json::from_str::<PlaylistBaseline>(&j)?,
+            );
         }
         Ok(b)
     }
@@ -244,10 +286,16 @@ impl Store {
         tx.execute("DELETE FROM playlist_entries", [])?;
         let t = now();
         for (c, v) in &b.cues {
-            tx.execute("INSERT INTO cue_baselines VALUES (?1, ?2, ?3)", params![c.to_string(), serde_json::to_string(v)?, t])?;
+            tx.execute(
+                "INSERT INTO cue_baselines VALUES (?1, ?2, ?3)",
+                params![c.to_string(), serde_json::to_string(v)?, t],
+            )?;
         }
         for (c, v) in &b.playlists {
-            tx.execute("INSERT INTO playlist_entries VALUES (?1, ?2, ?3)", params![c.to_string(), serde_json::to_string(v)?, t])?;
+            tx.execute(
+                "INSERT INTO playlist_entries VALUES (?1, ?2, ?3)",
+                params![c.to_string(), serde_json::to_string(v)?, t],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -265,12 +313,19 @@ impl Store {
     pub fn load_plan_json(&self, plan_id: &str) -> Result<Option<(String, String, String)>> {
         Ok(self
             .conn
-            .query_row("SELECT kind, json, status FROM plans WHERE plan_id = ?1", [plan_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row(
+                "SELECT kind, json, status FROM plans WHERE plan_id = ?1",
+                [plan_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?)
     }
 
     pub fn set_plan_status(&self, plan_id: &str, status: &str) -> Result<()> {
-        self.conn.execute("UPDATE plans SET status=?2 WHERE plan_id=?1", params![plan_id, status])?;
+        self.conn.execute(
+            "UPDATE plans SET status=?2 WHERE plan_id=?1",
+            params![plan_id, status],
+        )?;
         Ok(())
     }
 
@@ -280,7 +335,12 @@ impl Store {
         for op in &plan.ops {
             tx.execute(
                 "INSERT OR REPLACE INTO pending_ops VALUES (?1, ?2, ?3, ?4, 'pending', NULL)",
-                params![plan.plan_id, op.op_id, op.target.as_str(), serde_json::to_string(op)?],
+                params![
+                    plan.plan_id,
+                    op.op_id,
+                    op.target.as_str(),
+                    serde_json::to_string(op)?
+                ],
             )?;
         }
         let t = now();
@@ -301,29 +361,59 @@ impl Store {
         }
     }
 
-    pub fn set_op_status(&self, plan_id: &str, op_id: &str, status: &str, detail: Option<&str>) -> Result<()> {
-        self.conn.execute("UPDATE pending_ops SET status=?3, detail=?4 WHERE plan_id=?1 AND op_id=?2", params![plan_id, op_id, status, detail])?;
+    pub fn set_op_status(
+        &self,
+        plan_id: &str,
+        op_id: &str,
+        status: &str,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pending_ops SET status=?3, detail=?4 WHERE plan_id=?1 AND op_id=?2",
+            params![plan_id, op_id, status, detail],
+        )?;
         Ok(())
     }
 
     pub fn open_conflicts(&self) -> Result<Vec<StoredConflict>> {
         let mut st = self.conn.prepare("SELECT json, plan_id, status, resolution FROM conflict_records WHERE status = 'open' ORDER BY updated_at")?;
         let v = st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         v.into_iter()
-            .map(|(j, p, s, res)| Ok(StoredConflict { conflict: serde_json::from_str(&j)?, plan_id: p, status: s, resolution: res }))
+            .map(|(j, p, s, res)| {
+                Ok(StoredConflict {
+                    conflict: serde_json::from_str(&j)?,
+                    plan_id: p,
+                    status: s,
+                    resolution: res,
+                })
+            })
             .collect()
     }
 
     /// Close conflicts that no longer appear in the latest plan.
     pub fn retire_conflicts_not_in(&self, plan: &Plan) -> Result<usize> {
-        let ids: Vec<String> = plan.conflicts.iter().map(|c| c.conflict_id.clone()).collect();
+        let ids: Vec<String> = plan
+            .conflicts
+            .iter()
+            .map(|c| c.conflict_id.clone())
+            .collect();
         let open = self.open_conflicts()?;
         let mut n = 0;
         for c in open {
             if !ids.contains(&c.conflict.conflict_id) {
-                self.conn.execute("UPDATE conflict_records SET status='gone', updated_at=?2 WHERE conflict_id=?1", params![c.conflict.conflict_id, now()])?;
+                self.conn.execute(
+                    "UPDATE conflict_records SET status='gone', updated_at=?2 WHERE conflict_id=?1",
+                    params![c.conflict.conflict_id, now()],
+                )?;
                 n += 1;
             }
         }
@@ -334,33 +424,72 @@ impl Store {
         Ok(self.conn.execute("UPDATE conflict_records SET status='resolved', resolution=?2, updated_at=?3 WHERE conflict_id=?1 AND status='open'", params![conflict_id, resolution, now()])? == 1)
     }
 
-    pub fn add_tombstone(&self, kind: &str, canonical: Uuid, side: Side, native: Option<&str>) -> Result<()> {
-        self.conn.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3, ?4, ?5)", params![kind, canonical.to_string(), side.as_str(), native, now()])?;
+    pub fn add_tombstone(
+        &self,
+        kind: &str,
+        canonical: Uuid,
+        side: Side,
+        native: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tombstones VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![kind, canonical.to_string(), side.as_str(), native, now()],
+        )?;
         Ok(())
     }
 
     // Journal ----------------------------------------------------------------
     pub fn journal<T: Serialize>(&self, kind: &str, v: &T) -> Result<()> {
-        self.conn.execute("INSERT INTO journal(at, kind, json) VALUES (?1, ?2, ?3)", params![now(), kind, serde_json::to_string(v)?])?;
+        self.conn.execute(
+            "INSERT INTO journal(at, kind, json) VALUES (?1, ?2, ?3)",
+            params![now(), kind, serde_json::to_string(v)?],
+        )?;
         Ok(())
     }
 
     pub fn recent_journal(&self, limit: usize) -> Result<Vec<JournalEntry>> {
-        let mut st = self.conn.prepare("SELECT id, at, kind, json FROM journal ORDER BY id DESC LIMIT ?1")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT id, at, kind, json FROM journal ORDER BY id DESC LIMIT ?1")?;
         let v = st
-            .query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))?
+            .query_map([limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+            })?
             .collect::<std::result::Result<Vec<(i64, String, String, String)>, _>>()?;
-        Ok(v.into_iter().map(|(id, at, kind, j)| JournalEntry { id, at, kind, json: serde_json::from_str(&j).unwrap_or(serde_json::Value::Null) }).collect())
+        Ok(v.into_iter()
+            .map(|(id, at, kind, j)| JournalEntry {
+                id,
+                at,
+                kind,
+                json: serde_json::from_str(&j).unwrap_or(serde_json::Value::Null),
+            })
+            .collect())
     }
 
     // USB and capabilities ---------------------------------------------------
-    pub fn record_usb_manifest<T: Serialize>(&self, volume: &str, plan_id: &str, v: &T) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO usb_manifests VALUES (?1, ?2, ?3, ?4)", params![volume, plan_id, serde_json::to_string(v)?, now()])?;
+    pub fn record_usb_manifest<T: Serialize>(
+        &self,
+        volume: &str,
+        plan_id: &str,
+        v: &T,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO usb_manifests VALUES (?1, ?2, ?3, ?4)",
+            params![volume, plan_id, serde_json::to_string(v)?, now()],
+        )?;
         Ok(())
     }
 
-    pub fn record_capabilities<T: Serialize>(&self, side: Side, instance: &str, v: &T) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO compatibility_caps VALUES (?1, ?2, ?3, ?4)", params![side.as_str(), instance, serde_json::to_string(v)?, now()])?;
+    pub fn record_capabilities<T: Serialize>(
+        &self,
+        side: Side,
+        instance: &str,
+        v: &T,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO compatibility_caps VALUES (?1, ?2, ?3, ?4)",
+            params![side.as_str(), instance, serde_json::to_string(v)?, now()],
+        )?;
         Ok(())
     }
 }
@@ -374,21 +503,47 @@ mod tests {
     fn round_trips() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Store::open(&d.path().join("state.db")).unwrap();
-        let m = TrackMapping { canonical_id: Uuid::new_v4(), rekordbox: Some("1".into()), djay: Some("a".into()), verified: true, method: MatchMethod::ExactPath };
+        let m = TrackMapping {
+            canonical_id: Uuid::new_v4(),
+            rekordbox: Some("1".into()),
+            djay: Some("a".into()),
+            verified: true,
+            method: MatchMethod::ExactPath,
+        };
         s.save_track_mappings(std::slice::from_ref(&m)).unwrap();
         assert_eq!(s.track_mappings().unwrap(), vec![m.clone()]);
-        let pm = PlaylistMapping { canonical_id: Uuid::new_v4(), rekordbox: Some("9".into()), djay: None, confirmed: false };
+        let pm = PlaylistMapping {
+            canonical_id: Uuid::new_v4(),
+            rekordbox: Some("9".into()),
+            djay: None,
+            confirmed: false,
+        };
         s.save_playlist_mappings(std::slice::from_ref(&pm)).unwrap();
         assert_eq!(s.playlist_mappings().unwrap(), vec![pm]);
         let mut b = Baseline::default();
-        b.cues.insert(m.canonical_id, CueBaseline {
-            rekordbox: vec![Cue { kind: CueKind::HotCue, slot: Some(0), start_us: 1, end_us: None, label: None, color: None, source_key: None, native: Default::default() }],
-            djay: vec![],
-        });
+        b.cues.insert(
+            m.canonical_id,
+            CueBaseline {
+                rekordbox: vec![Cue {
+                    kind: CueKind::HotCue,
+                    slot: Some(0),
+                    start_us: 1,
+                    end_us: None,
+                    label: None,
+                    color: None,
+                    source_key: None,
+                    native: Default::default(),
+                }],
+                djay: vec![],
+            },
+        );
         s.save_baseline(&b).unwrap();
         assert_eq!(s.baseline().unwrap(), b);
         s.set_setting("direction", &"both").unwrap();
-        assert_eq!(s.get_setting::<String>("direction").unwrap().as_deref(), Some("both"));
+        assert_eq!(
+            s.get_setting::<String>("direction").unwrap().as_deref(),
+            Some("both")
+        );
         s.journal("test", &serde_json::json!({"x": 1})).unwrap();
         assert_eq!(s.recent_journal(5).unwrap().len(), 1);
         drop(s);

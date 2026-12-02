@@ -137,7 +137,8 @@ pub struct Playlist {
 
 impl Playlist {
     pub fn is_writable(&self) -> bool {
-        self.read_only_reason.is_none() && matches!(self.kind, PlaylistKind::Static | PlaylistKind::Folder)
+        self.read_only_reason.is_none()
+            && matches!(self.kind, PlaylistKind::Static | PlaylistKind::Folder)
     }
 }
 
@@ -192,7 +193,10 @@ impl LibrarySnapshot {
             if guard > 256 {
                 break;
             }
-            cur = p.parent_native_id.as_deref().and_then(|id| self.playlists.get(id));
+            cur = p
+                .parent_native_id
+                .as_deref()
+                .and_then(|id| self.playlists.get(id));
         }
         out.reverse();
         out

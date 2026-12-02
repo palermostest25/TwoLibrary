@@ -70,7 +70,11 @@ impl Usn<'_> {
     fn next(&self) -> Result<i64, TxnError> {
         let cur: Option<i64> = self
             .conn
-            .query_row("SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'", [], |r| r.get(0))
+            .query_row(
+                "SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
+                [],
+                |r| r.get(0),
+            )
             .optional()?
             .flatten();
         let cur = cur.ok_or_else(|| pre("agentRegistry.localUpdateCount is missing"))?;
@@ -86,7 +90,11 @@ fn unused_id(conn: &Connection, table: &str) -> Result<String, TxnError> {
     for _ in 0..64 {
         let v = (uuid::Uuid::new_v4().as_u128() % 4_000_000_000 + 100) as u64;
         let id = v.to_string();
-        let exists: i64 = conn.query_row(&format!("SELECT count(*) FROM \"{table}\" WHERE ID = ?1"), [&id], |r| r.get(0))?;
+        let exists: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM \"{table}\" WHERE ID = ?1"),
+            [&id],
+            |r| r.get(0),
+        )?;
         if exists == 0 {
             return Ok(id);
         }
@@ -100,9 +108,19 @@ fn read_one_track_cues(conn: &Connection, content: &str) -> Result<Vec<Cue>, Txn
         .ok_or_else(|| pre(format!("cues of track {content} are not fully understood")))
 }
 
-fn apply_cue_changes(conn: &Connection, usn: &Usn, content: &str, changes: &[CueChange], touched: &mut BTreeSet<(String, String)>) -> Result<(), TxnError> {
+fn apply_cue_changes(
+    conn: &Connection,
+    usn: &Usn,
+    content: &str,
+    changes: &[CueChange],
+    touched: &mut BTreeSet<(String, String)>,
+) -> Result<(), TxnError> {
     let content_uuid: Option<String> = conn
-        .query_row("SELECT UUID FROM djmdContent WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0", [content], |r| r.get(0))
+        .query_row(
+            "SELECT UUID FROM djmdContent WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0",
+            [content],
+            |r| r.get(0),
+        )
         .optional()?
         .ok_or_else(|| pre(format!("track {content} is not in the rekordbox library")))?;
     let cur = read_one_track_cues(conn, content)?;
@@ -111,10 +129,19 @@ fn apply_cue_changes(conn: &Connection, usn: &Usn, content: &str, changes: &[Cue
         if found.len() > 1 {
             return Err(pre(format!("{} has duplicate rows", c.key)));
         }
-        let now_cue = found.first().map(|x| Cue { source_key: None, ..(*x).clone() });
-        let expect = c.before.clone().map(|b| Cue { source_key: None, ..b });
+        let now_cue = found.first().map(|x| Cue {
+            source_key: None,
+            ..(*x).clone()
+        });
+        let expect = c.before.clone().map(|b| Cue {
+            source_key: None,
+            ..b
+        });
         if now_cue != expect {
-            return Err(pre(format!("{} on track {content} changed since planning", c.key)));
+            return Err(pre(format!(
+                "{} on track {content} changed since planning",
+                c.key
+            )));
         }
         let row_id = found.first().and_then(|x| x.source_key.clone());
         match (&c.after, row_id) {
@@ -125,7 +152,10 @@ fn apply_cue_changes(conn: &Connection, usn: &Usn, content: &str, changes: &[Cue
             (None, None) => {}
             (Some(a), id) => {
                 let (kind, out_ms) = match (a.kind, a.slot) {
-                    (CueKind::HotCue | CueKind::HotLoop, Some(s)) => (slot_to_kind(s).ok_or_else(|| pre("pad out of range"))?, a.end_us),
+                    (CueKind::HotCue | CueKind::HotLoop, Some(s)) => (
+                        slot_to_kind(s).ok_or_else(|| pre("pad out of range"))?,
+                        a.end_us,
+                    ),
                     (CueKind::MemoryCue | CueKind::MemoryLoop, _) => (0, a.end_us),
                     _ => return Err(pre("hot cue without pad")),
                 };
@@ -135,7 +165,11 @@ fn apply_cue_changes(conn: &Connection, usn: &Usn, content: &str, changes: &[Cue
                     (true, None) => return Err(pre("loop without end")),
                     _ => -1,
                 };
-                let color_index = a.color.as_ref().filter(|c| c.palette == "rekordbox.ColorTableIndex").map(|c| c.value);
+                let color_index = a
+                    .color
+                    .as_ref()
+                    .filter(|c| c.palette == "rekordbox.ColorTableIndex")
+                    .map(|c| c.value);
                 let n = usn.next()?;
                 match id {
                     Some(id) => {
@@ -163,9 +197,20 @@ fn apply_cue_changes(conn: &Connection, usn: &Usn, content: &str, changes: &[Cue
     Ok(())
 }
 
-fn set_entries(conn: &Connection, usn: &Usn, pid: &str, expected: &[String], desired: &[String], touched: &mut BTreeSet<(String, String)>) -> Result<(), TxnError> {
+fn set_entries(
+    conn: &Connection,
+    usn: &Usn,
+    pid: &str,
+    expected: &[String],
+    desired: &[String],
+    touched: &mut BTreeSet<(String, String)>,
+) -> Result<(), TxnError> {
     let attr: Option<i64> = conn
-        .query_row("SELECT Attribute FROM djmdPlaylist WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0", [pid], |r| r.get(0))
+        .query_row(
+            "SELECT Attribute FROM djmdPlaylist WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0",
+            [pid],
+            |r| r.get(0),
+        )
         .optional()?
         .flatten();
     if attr != Some(0) {
@@ -176,10 +221,16 @@ fn set_entries(conn: &Connection, usn: &Usn, pid: &str, expected: &[String], des
         .query_map([pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     if cur.iter().map(|c| &c.1).collect::<Vec<_>>() != expected.iter().collect::<Vec<_>>() {
-        return Err(pre(format!("entries of playlist {pid} changed since planning")));
+        return Err(pre(format!(
+            "entries of playlist {pid} changed since planning"
+        )));
     }
     for t in desired {
-        let ok: i64 = conn.query_row("SELECT count(*) FROM djmdContent WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0", [t], |r| r.get(0))?;
+        let ok: i64 = conn.query_row(
+            "SELECT count(*) FROM djmdContent WHERE ID = ?1 AND COALESCE(rb_local_deleted,0) = 0",
+            [t],
+            |r| r.get(0),
+        )?;
         if ok == 0 {
             return Err(pre(format!("track {t} is not in the rekordbox library")));
         }
@@ -187,7 +238,10 @@ fn set_entries(conn: &Connection, usn: &Usn, pid: &str, expected: &[String], des
     let mut pool: Vec<Option<(String, String, i64)>> = cur.into_iter().map(Some).collect();
     for (i, t) in desired.iter().enumerate() {
         let no = i as i64 + 1;
-        match pool.iter_mut().find(|p| p.as_ref().is_some_and(|(_, c, _)| c == t)) {
+        match pool
+            .iter_mut()
+            .find(|p| p.as_ref().is_some_and(|(_, c, _)| c == t))
+        {
             Some(slot) => {
                 let (id, _, old_no) = slot.take().unwrap();
                 if old_no != no {
@@ -215,11 +269,24 @@ fn set_entries(conn: &Connection, usn: &Usn, pid: &str, expected: &[String], des
 pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWriteError> {
     let mine: Vec<&Op> = ops.iter().filter(|o| o.target == Side::Rekordbox).collect();
     for op in &mine {
-        let missing: Vec<String> = op.requires.iter().filter(|c| !setup.capabilities.contains(c)).map(|c| format!("{c:?}")).collect();
+        let missing: Vec<String> = op
+            .requires
+            .iter()
+            .filter(|c| !setup.capabilities.contains(c))
+            .map(|c| format!("{c:?}"))
+            .collect();
         if !missing.is_empty() {
-            return Err(RbWriteError::NotValidated { op: op.op_id.clone(), missing: missing.join(", ") });
+            return Err(RbWriteError::NotValidated {
+                op: op.op_id.clone(),
+                missing: missing.join(", "),
+            });
         }
-        if matches!(op.action, Action::CreatePlaylist { .. } | Action::DeletePlaylist { .. } | Action::MovePlaylist { .. }) {
+        if matches!(
+            op.action,
+            Action::CreatePlaylist { .. }
+                | Action::DeletePlaylist { .. }
+                | Action::MovePlaylist { .. }
+        ) {
             return Err(RbWriteError::Unsupported(op.op_id.clone(), "playlist tree changes need masterPlaylists6.xml maintenance, which is not implemented".into()));
         }
     }
@@ -231,29 +298,39 @@ pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWri
         backup_root: setup.backup_root,
         journal_dir: setup.journal_dir,
         plan_id: setup.plan_id,
-        ops: mine.iter().map(|o| format!("{} {}", o.op_id, o.action.summary())).collect(),
+        ops: mine
+            .iter()
+            .map(|o| format!("{} {}", o.op_id, o.action.summary()))
+            .collect(),
     };
     // Rows that may change. Pre-existing rows are known up front; rows
     // created during the write are added as they are inserted.
-    let pre_conn = twolibrary_platform::sqlite::open_read_only(setup.db_path, setup.key).map_err(TxnError::from)?;
+    let pre_conn = twolibrary_platform::sqlite::open_read_only(setup.db_path, setup.key)
+        .map_err(TxnError::from)?;
     let mut initial = BTreeSet::new();
     for op in &mine {
         match &op.action {
-            Action::UpdateCues { track_native_id, .. } => {
+            Action::UpdateCues {
+                track_native_id, ..
+            } => {
                 let ids: Vec<String> = pre_conn
                     .prepare("SELECT ID FROM djmdCue WHERE ContentID = ?1")
                     .and_then(|mut s| s.query_map([track_native_id], |r| r.get(0))?.collect())
                     .map_err(TxnError::from)?;
                 initial.extend(ids.into_iter().map(|i| ("djmdCue".to_string(), i)));
             }
-            Action::SetPlaylistEntries { playlist_native_id, .. } => {
+            Action::SetPlaylistEntries {
+                playlist_native_id, ..
+            } => {
                 let ids: Vec<String> = pre_conn
                     .prepare("SELECT ID FROM djmdSongPlaylist WHERE PlaylistID = ?1")
                     .and_then(|mut s| s.query_map([playlist_native_id], |r| r.get(0))?.collect())
                     .map_err(TxnError::from)?;
                 initial.extend(ids.into_iter().map(|i| ("djmdSongPlaylist".to_string(), i)));
             }
-            Action::RenamePlaylist { playlist_native_id, .. } => {
+            Action::RenamePlaylist {
+                playlist_native_id, ..
+            } => {
                 initial.insert(("djmdPlaylist".to_string(), playlist_native_id.clone()));
             }
             _ => {}
@@ -277,9 +354,23 @@ pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWri
             let mut t = touched.borrow_mut();
             for op in &mine {
                 match &op.action {
-                    Action::UpdateCues { track_native_id, changes, .. } => apply_cue_changes(conn, &usn, track_native_id, changes, &mut t)?,
-                    Action::SetPlaylistEntries { playlist_native_id, expected, desired, .. } => set_entries(conn, &usn, playlist_native_id, expected, desired, &mut t)?,
-                    Action::RenamePlaylist { playlist_native_id, expected, desired, .. } => {
+                    Action::UpdateCues {
+                        track_native_id,
+                        changes,
+                        ..
+                    } => apply_cue_changes(conn, &usn, track_native_id, changes, &mut t)?,
+                    Action::SetPlaylistEntries {
+                        playlist_native_id,
+                        expected,
+                        desired,
+                        ..
+                    } => set_entries(conn, &usn, playlist_native_id, expected, desired, &mut t)?,
+                    Action::RenamePlaylist {
+                        playlist_native_id,
+                        expected,
+                        desired,
+                        ..
+                    } => {
                         let n = conn.execute(
                             "UPDATE djmdPlaylist SET Name=?3, rb_local_usn=?4, updated_at=?5 WHERE ID=?1 AND Name=?2 AND COALESCE(rb_local_deleted,0)=0",
                             params![playlist_native_id, expected, desired, usn.next()?, now()],
@@ -294,33 +385,61 @@ pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWri
             Ok(())
         },
         |ro| {
-            let snap = reader::read(ro, SourceInfo::default()).map_err(|e| TxnError::Verify(e.to_string()))?;
+            let snap = reader::read(ro, SourceInfo::default())
+                .map_err(|e| TxnError::Verify(e.to_string()))?;
             for op in &mine {
                 match &op.action {
-                    Action::UpdateCues { track_native_id, changes, .. } => {
-                        let cues = snap.cues.get(track_native_id).ok_or_else(|| TxnError::Verify("cues unreadable after write".into()))?;
+                    Action::UpdateCues {
+                        track_native_id,
+                        changes,
+                        ..
+                    } => {
+                        let cues = snap.cues.get(track_native_id).ok_or_else(|| {
+                            TxnError::Verify("cues unreadable after write".into())
+                        })?;
                         for c in changes {
                             let got = cues.iter().find(|x| x.key() == c.key);
                             let ok = match (&c.after, got) {
                                 (None, None) => true,
-                                (Some(a), Some(g)) => g.start_us.abs_diff(a.start_us) < 1000 && g.kind == a.kind,
+                                (Some(a), Some(g)) => {
+                                    g.start_us.abs_diff(a.start_us) < 1000 && g.kind == a.kind
+                                }
                                 _ => false,
                             };
                             if !ok {
-                                return Err(TxnError::Verify(format!("{} did not read back", c.key)));
+                                return Err(TxnError::Verify(format!(
+                                    "{} did not read back",
+                                    c.key
+                                )));
                             }
                         }
                     }
-                    Action::SetPlaylistEntries { playlist_native_id, desired, .. } => {
-                        let p = snap.playlists.get(playlist_native_id).ok_or_else(|| TxnError::Verify("playlist vanished".into()))?;
-                        if p.entries.iter().map(|e| &e.track_native_id).collect::<Vec<_>>() != desired.iter().collect::<Vec<_>>() {
+                    Action::SetPlaylistEntries {
+                        playlist_native_id,
+                        desired,
+                        ..
+                    } => {
+                        let p = snap
+                            .playlists
+                            .get(playlist_native_id)
+                            .ok_or_else(|| TxnError::Verify("playlist vanished".into()))?;
+                        if p.entries
+                            .iter()
+                            .map(|e| &e.track_native_id)
+                            .collect::<Vec<_>>()
+                            != desired.iter().collect::<Vec<_>>()
+                        {
                             return Err(TxnError::Verify("entries did not read back".into()));
                         }
                     }
-                    Action::RenamePlaylist { playlist_native_id, desired, .. } => {
-                        if snap.playlists.get(playlist_native_id).map(|p| &p.name) != Some(desired) {
-                            return Err(TxnError::Verify("rename did not read back".into()));
-                        }
+                    Action::RenamePlaylist {
+                        playlist_native_id,
+                        desired,
+                        ..
+                    } if snap.playlists.get(playlist_native_id).map(|p| &p.name)
+                        != Some(desired) =>
+                    {
+                        return Err(TxnError::Verify("rename did not read back".into()));
                     }
                     _ => {}
                 }

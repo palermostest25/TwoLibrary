@@ -24,10 +24,60 @@ CREATE TABLE "djmdSongPlaylist" ("ID" VARCHAR(255), "PlaylistID" VARCHAR(255) DE
 
 /// Columns the reader depends on.
 pub const REQUIRED: &[(&str, &[&str])] = &[
-    ("djmdContent", &["ID", "FolderPath", "Title", "ArtistID", "AlbumID", "Length", "FileSize", "AnalysisDataPath", "UUID", "rb_local_deleted"]),
-    ("djmdCue", &["ID", "ContentID", "InMsec", "OutMsec", "Kind", "Color", "ColorTableIndex", "ActiveLoop", "Comment", "BeatLoopSize", "CueMicrosec", "ContentUUID", "rb_local_deleted"]),
-    ("djmdPlaylist", &["ID", "Seq", "Name", "Attribute", "ParentID", "rb_local_deleted"]),
-    ("djmdSongPlaylist", &["ID", "PlaylistID", "ContentID", "TrackNo", "rb_local_deleted"]),
+    (
+        "djmdContent",
+        &[
+            "ID",
+            "FolderPath",
+            "Title",
+            "ArtistID",
+            "AlbumID",
+            "Length",
+            "FileSize",
+            "AnalysisDataPath",
+            "UUID",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdCue",
+        &[
+            "ID",
+            "ContentID",
+            "InMsec",
+            "OutMsec",
+            "Kind",
+            "Color",
+            "ColorTableIndex",
+            "ActiveLoop",
+            "Comment",
+            "BeatLoopSize",
+            "CueMicrosec",
+            "ContentUUID",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdPlaylist",
+        &[
+            "ID",
+            "Seq",
+            "Name",
+            "Attribute",
+            "ParentID",
+            "rb_local_deleted",
+        ],
+    ),
+    (
+        "djmdSongPlaylist",
+        &[
+            "ID",
+            "PlaylistID",
+            "ContentID",
+            "TrackNo",
+            "rb_local_deleted",
+        ],
+    ),
     ("djmdArtist", &["ID", "Name"]),
     ("djmdAlbum", &["ID", "Name"]),
 ];

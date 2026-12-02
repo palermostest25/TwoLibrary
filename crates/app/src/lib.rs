@@ -9,8 +9,8 @@
 pub mod config;
 pub mod doctor;
 pub mod keys;
-pub mod sync;
 pub mod switch;
+pub mod sync;
 pub mod usb;
 
 pub use config::{Config, Paths};

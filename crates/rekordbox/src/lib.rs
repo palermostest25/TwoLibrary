@@ -16,7 +16,9 @@ use twolibrary_core::model::{LibrarySnapshot, SourceInfo};
 use twolibrary_platform::sqlite::{is_plain_sqlite, open_read_only, Passphrase};
 
 pub fn source_info(db: &Path) -> SourceInfo {
-    let install = twolibrary_platform::apps::find_rekordbox().into_iter().last();
+    let install = twolibrary_platform::apps::find_rekordbox()
+        .into_iter()
+        .last();
     let canonical = db.canonicalize().unwrap_or_else(|_| db.to_path_buf());
     SourceInfo {
         app: "rekordbox".into(),
@@ -25,7 +27,9 @@ pub fn source_info(db: &Path) -> SourceInfo {
         platform: twolibrary_platform::platform_id(),
         schema_fingerprint: String::new(),
         db_path: canonical.to_string_lossy().into_owned(),
-        instance_id: twolibrary_core::digest::sha256_hex(canonical.to_string_lossy().as_bytes())[..16].to_string(),
+        instance_id: twolibrary_core::digest::sha256_hex(canonical.to_string_lossy().as_bytes())
+            [..16]
+            .to_string(),
     }
 }
 
@@ -42,7 +46,10 @@ pub fn key_for(db: &Path, configured: Option<&Passphrase>) -> Result<Option<Pass
     }
 }
 
-pub fn read_library(db: &Path, key: Option<&Passphrase>) -> Result<LibrarySnapshot, reader::RbError> {
+pub fn read_library(
+    db: &Path,
+    key: Option<&Passphrase>,
+) -> Result<LibrarySnapshot, reader::RbError> {
     let conn = open_read_only(db, key)?;
     reader::read(&conn, source_info(db))
 }

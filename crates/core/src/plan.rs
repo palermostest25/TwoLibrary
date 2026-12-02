@@ -56,7 +56,11 @@ pub struct CueChange {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     /// Change some cue slots of one existing track.
-    UpdateCues { track_native_id: String, canonical: Uuid, changes: Vec<CueChange> },
+    UpdateCues {
+        track_native_id: String,
+        canonical: Uuid,
+        changes: Vec<CueChange>,
+    },
     /// Replace the ordered entries of a static playlist.
     SetPlaylistEntries {
         playlist_native_id: String,
@@ -65,7 +69,12 @@ pub enum Action {
         expected: Vec<String>,
         desired: Vec<String>,
     },
-    RenamePlaylist { playlist_native_id: String, canonical: Uuid, expected: String, desired: String },
+    RenamePlaylist {
+        playlist_native_id: String,
+        canonical: Uuid,
+        expected: String,
+        desired: String,
+    },
     MovePlaylist {
         playlist_native_id: String,
         canonical: Uuid,
@@ -79,13 +88,22 @@ pub enum Action {
         kind: PlaylistKind,
         entries: Vec<String>,
     },
-    DeletePlaylist { playlist_native_id: String, canonical: Uuid, expected_name: String, expected_entries: Vec<String> },
+    DeletePlaylist {
+        playlist_native_id: String,
+        canonical: Uuid,
+        expected_name: String,
+        expected_entries: Vec<String>,
+    },
 }
 
 impl Action {
     pub fn summary(&self) -> String {
         match self {
-            Action::UpdateCues { track_native_id, changes, .. } => {
+            Action::UpdateCues {
+                track_native_id,
+                changes,
+                ..
+            } => {
                 let parts: Vec<String> = changes
                     .iter()
                     .map(|c| match (&c.before, &c.after) {
@@ -96,15 +114,43 @@ impl Action {
                     .collect();
                 format!("track {track_native_id}: {}", parts.join(", "))
             }
-            Action::SetPlaylistEntries { playlist_native_id, expected, desired, .. } => {
-                format!("playlist {playlist_native_id}: {} -> {} entries", expected.len(), desired.len())
+            Action::SetPlaylistEntries {
+                playlist_native_id,
+                expected,
+                desired,
+                ..
+            } => {
+                format!(
+                    "playlist {playlist_native_id}: {} -> {} entries",
+                    expected.len(),
+                    desired.len()
+                )
             }
-            Action::RenamePlaylist { expected, desired, .. } => format!("rename playlist {expected:?} -> {desired:?}"),
-            Action::MovePlaylist { playlist_native_id, .. } => format!("move playlist {playlist_native_id}"),
-            Action::CreatePlaylist { name, entries, kind, .. } => {
-                format!("create {} {name:?} with {} entries", if *kind == PlaylistKind::Folder { "folder" } else { "playlist" }, entries.len())
+            Action::RenamePlaylist {
+                expected, desired, ..
+            } => format!("rename playlist {expected:?} -> {desired:?}"),
+            Action::MovePlaylist {
+                playlist_native_id, ..
+            } => format!("move playlist {playlist_native_id}"),
+            Action::CreatePlaylist {
+                name,
+                entries,
+                kind,
+                ..
+            } => {
+                format!(
+                    "create {} {name:?} with {} entries",
+                    if *kind == PlaylistKind::Folder {
+                        "folder"
+                    } else {
+                        "playlist"
+                    },
+                    entries.len()
+                )
             }
-            Action::DeletePlaylist { expected_name, .. } => format!("delete playlist {expected_name:?}"),
+            Action::DeletePlaylist { expected_name, .. } => {
+                format!("delete playlist {expected_name:?}")
+            }
         }
     }
 }

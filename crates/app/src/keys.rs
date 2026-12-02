@@ -50,7 +50,11 @@ pub fn get(paths: &Paths, name: KeyName) -> Option<Passphrase> {
             return Some(Passphrase(v));
         }
     }
-    std::fs::read_to_string(key_path(paths, name)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(Passphrase)
+    std::fs::read_to_string(key_path(paths, name))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(Passphrase)
 }
 
 pub fn set(paths: &Paths, name: KeyName, value: &str) -> std::io::Result<PathBuf> {

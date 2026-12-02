@@ -4,7 +4,9 @@ use crate::schema::REQUIRED;
 use rusqlite::{Connection, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use twolibrary_core::cue::{Cue, CueColor, CueKind};
-use twolibrary_core::model::{LibrarySnapshot, Playlist, PlaylistEntry, PlaylistKind, Side, SourceInfo, Track};
+use twolibrary_core::model::{
+    LibrarySnapshot, Playlist, PlaylistEntry, PlaylistKind, Side, SourceInfo, Track,
+};
 use twolibrary_core::paths::normalize_location;
 use twolibrary_platform::sqlite::{schema_fingerprint, table_columns, DbError};
 
@@ -54,7 +56,9 @@ fn opt_i(r: &Row, i: usize) -> rusqlite::Result<Option<i64>> {
     Ok(match r.get_ref(i)? {
         rusqlite::types::ValueRef::Integer(n) => Some(n),
         rusqlite::types::ValueRef::Real(f) => Some(f as i64),
-        rusqlite::types::ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|s| s.trim().parse().ok()),
+        rusqlite::types::ValueRef::Text(t) => std::str::from_utf8(t)
+            .ok()
+            .and_then(|s| s.trim().parse().ok()),
         _ => None,
     })
 }
@@ -64,7 +68,10 @@ pub fn validate_schema(conn: &Connection) -> Result<(), RbError> {
         let have: BTreeSet<String> = table_columns(conn, t)?.into_iter().collect();
         for c in *cols {
             if !have.contains(*c) {
-                return Err(RbError::Schema { table: t.to_string(), column: c.to_string() });
+                return Err(RbError::Schema {
+                    table: t.to_string(),
+                    column: c.to_string(),
+                });
             }
         }
     }
@@ -81,17 +88,36 @@ fn cue_from_row(r: &Row) -> rusqlite::Result<Option<Cue>> {
     let cti = opt_i(r, 4)?;
     let mut native = BTreeMap::new();
     native.insert("rekordbox.Kind".into(), kind.to_string());
-    for (name, idx) in [("ActiveLoop", 5usize), ("BeatLoopSize", 7), ("CueMicrosec", 8), ("Color", 3)] {
+    for (name, idx) in [
+        ("ActiveLoop", 5usize),
+        ("BeatLoopSize", 7),
+        ("CueMicrosec", 8),
+        ("Color", 3),
+    ] {
         if let Some(v) = opt_i(r, idx)? {
             native.insert(format!("rekordbox.{name}"), v.to_string());
         }
     }
     let is_loop = out_ms >= 0 && out_ms > in_ms;
     let (ck, slot) = if kind == 0 {
-        (if is_loop { CueKind::MemoryLoop } else { CueKind::MemoryCue }, None)
+        (
+            if is_loop {
+                CueKind::MemoryLoop
+            } else {
+                CueKind::MemoryCue
+            },
+            None,
+        )
     } else {
         match kind_to_slot(kind) {
-            Some(s) => (if is_loop { CueKind::HotLoop } else { CueKind::HotCue }, Some(s)),
+            Some(s) => (
+                if is_loop {
+                    CueKind::HotLoop
+                } else {
+                    CueKind::HotCue
+                },
+                Some(s),
+            ),
             None => return Ok(None),
         }
     };
@@ -101,9 +127,20 @@ fn cue_from_row(r: &Row) -> rusqlite::Result<Option<Cue>> {
         start_us: in_ms * 1000,
         end_us: is_loop.then_some(out_ms * 1000),
         label: opt_s(r, 6)?.filter(|s| !s.is_empty()),
-        color: cti.filter(|c| *c > 0).map(|v| CueColor { palette: "rekordbox.ColorTableIndex".into(), value: v, rgb: None }).or_else(|| {
-            color.filter(|c| *c >= 0).map(|v| CueColor { palette: "rekordbox.Color".into(), value: v, rgb: None })
-        }),
+        color: cti
+            .filter(|c| *c > 0)
+            .map(|v| CueColor {
+                palette: "rekordbox.ColorTableIndex".into(),
+                value: v,
+                rgb: None,
+            })
+            .or_else(|| {
+                color.filter(|c| *c >= 0).map(|v| CueColor {
+                    palette: "rekordbox.Color".into(),
+                    value: v,
+                    rgb: None,
+                })
+            }),
         source_key: opt_s(r, 9)?,
         native,
     }))
@@ -194,14 +231,23 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
         snap.warnings.push(format!("{odd} cues have a Kind TwoLibrary does not map; those tracks are excluded from cue sync"));
     }
     if !unknown_tracks.is_empty() {
-        snap.warnings.push(format!("{} cue rows refer to missing tracks", unknown_tracks.len()));
+        snap.warnings.push(format!(
+            "{} cue rows refer to missing tracks",
+            unknown_tracks.len()
+        ));
     }
 
     let mut st = conn.prepare("SELECT ID, Seq, Name, Attribute, ParentID FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0")?;
     let mut rows = st.query([])?;
     let mut lists = Vec::new();
     while let Some(r) = rows.next()? {
-        lists.push((opt_s(r, 0)?.unwrap_or_default(), opt_i(r, 1)?.unwrap_or(0), opt_s(r, 2)?.unwrap_or_default(), opt_i(r, 3)?.unwrap_or(-1), opt_s(r, 4)?));
+        lists.push((
+            opt_s(r, 0)?.unwrap_or_default(),
+            opt_i(r, 1)?.unwrap_or(0),
+            opt_s(r, 2)?.unwrap_or_default(),
+            opt_i(r, 3)?.unwrap_or(-1),
+            opt_s(r, 4)?,
+        ));
     }
     drop(rows);
     drop(st);
@@ -210,7 +256,14 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
     let mut st = conn.prepare("SELECT ID, PlaylistID, ContentID, TrackNo FROM djmdSongPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        entries.entry(opt_s(r, 1)?.unwrap_or_default()).or_default().push((opt_i(r, 3)?.unwrap_or(0), opt_s(r, 0)?.unwrap_or_default(), opt_s(r, 2)?.unwrap_or_default()));
+        entries
+            .entry(opt_s(r, 1)?.unwrap_or_default())
+            .or_default()
+            .push((
+                opt_i(r, 3)?.unwrap_or(0),
+                opt_s(r, 0)?.unwrap_or_default(),
+                opt_s(r, 2)?.unwrap_or_default(),
+            ));
     }
     drop(rows);
     drop(st);
@@ -218,8 +271,14 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
         let (kind, reason) = match attr {
             0 => (PlaylistKind::Static, None),
             1 => (PlaylistKind::Folder, None),
-            4 => (PlaylistKind::Smart, Some("smart playlist (read-only)".to_string())),
-            other => (PlaylistKind::Other, Some(format!("playlist attribute {other} is not understood"))),
+            4 => (
+                PlaylistKind::Smart,
+                Some("smart playlist (read-only)".to_string()),
+            ),
+            other => (
+                PlaylistKind::Other,
+                Some(format!("playlist attribute {other} is not understood")),
+            ),
         };
         let mut e = entries.remove(&id).unwrap_or_default();
         e.sort_by_key(|x| x.0);
@@ -236,7 +295,13 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
                 kind,
                 name,
                 sort_index: seq,
-                entries: e.into_iter().map(|(_, occ, t)| PlaylistEntry { occurrence_id: occ, track_native_id: t }).collect(),
+                entries: e
+                    .into_iter()
+                    .map(|(_, occ, t)| PlaylistEntry {
+                        occurrence_id: occ,
+                        track_native_id: t,
+                    })
+                    .collect(),
                 read_only_reason: reason,
             },
         );

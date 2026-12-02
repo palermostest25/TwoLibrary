@@ -18,9 +18,17 @@ impl ExclusiveLock {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
         match FileExt::try_lock(&file) {
-            Ok(()) => Ok(Some(ExclusiveLock { file, path: path.to_path_buf() })),
+            Ok(()) => Ok(Some(ExclusiveLock {
+                file,
+                path: path.to_path_buf(),
+            })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }

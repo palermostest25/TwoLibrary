@@ -40,7 +40,9 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
         return v;
     };
     if stick.journal().exists() {
-        v.errors.push("an interrupted TwoLibrary write is pending; run `twolibrary usb recover`".into());
+        v.errors.push(
+            "an interrupted TwoLibrary write is pending; run `twolibrary usb recover`".into(),
+        );
     }
     v.has_onelibrary = stick.onelibrary_db().is_file();
     let pdb = match std::fs::read(stick.export_pdb()) {
@@ -64,22 +66,30 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
                     for (what, p) in [("audio", &t.file_path), ("analysis", &t.analyze_path)] {
                         if p.is_empty() {
                             if what == "analysis" {
-                                v.notes.push(format!("track {:?} has no analysis on legacy players", t.title));
+                                v.notes.push(format!(
+                                    "track {:?} has no analysis on legacy players",
+                                    t.title
+                                ));
                             }
                             continue;
                         }
-                        let ok = safe_relative(p).and_then(|r| contained(&stick.root, &r).ok()).is_some_and(|f| f.is_file());
+                        let ok = safe_relative(p)
+                            .and_then(|r| contained(&stick.root, &r).ok())
+                            .is_some_and(|f| f.is_file());
                         if !ok {
-                            v.errors.push(format!("track {:?}: {what} file {p:?} is missing", t.title));
+                            v.errors
+                                .push(format!("track {:?}: {what} file {p:?} is missing", t.title));
                         }
                     }
                 }
                 for p in rb.playlists.values() {
                     if p.parent != 0 && !rb.playlists.contains_key(&p.parent) {
-                        v.errors.push(format!("playlist {:?} has a missing parent", p.name));
+                        v.errors
+                            .push(format!("playlist {:?} has a missing parent", p.name));
                     }
                     if p.entries.iter().any(|t| !rb.tracks.contains_key(t)) {
-                        v.errors.push(format!("playlist {:?} refers to missing tracks", p.name));
+                        v.errors
+                            .push(format!("playlist {:?} refers to missing tracks", p.name));
                     }
                 }
             }
@@ -88,7 +98,8 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
     }
     if let Some(m) = read_manifest(&stick) {
         let pdb_ok = file_state(&stick.export_pdb()).ok().flatten().as_ref() == Some(&m.export_pdb);
-        let ext_ok = m.export_ext_pdb.is_none() || file_state(&stick.export_ext_pdb()).ok().flatten() == m.export_ext_pdb;
+        let ext_ok = m.export_ext_pdb.is_none()
+            || file_state(&stick.export_ext_pdb()).ok().flatten() == m.export_ext_pdb;
         v.manifest_matches = Some(pdb_ok && ext_ok);
         if !(pdb_ok && ext_ok) {
             v.notes.push("the legacy library changed since TwoLibrary wrote it (a player may have recorded history)".into());
@@ -97,7 +108,10 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
             if let Ok(ol) = twolibrary_usb_onelibrary::read(root, k) {
                 v.manifest_source_matches = Some(ol.logical_digest() == m.source_logical_digest);
                 if ol.logical_digest() != m.source_logical_digest {
-                    v.notes.push("the OneLibrary database changed since the conversion; convert again".into());
+                    v.notes.push(
+                        "the OneLibrary database changed since the conversion; convert again"
+                            .into(),
+                    );
                 }
             }
         }
@@ -110,7 +124,10 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
                 for (id, p) in &legacy_paths {
                     if let Some(t) = ol.tracks.get(id) {
                         if &t.path != p {
-                            v.errors.push(format!("track {id}: legacy path {p:?} differs from OneLibrary {:?}", t.path));
+                            v.errors.push(format!(
+                                "track {id}: legacy path {p:?} differs from OneLibrary {:?}",
+                                t.path
+                            ));
                         }
                     }
                 }
@@ -118,7 +135,8 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
             Err(e) => v.errors.push(format!("OneLibrary database: {e}")),
         }
     } else if v.has_onelibrary {
-        v.notes.push("OneLibrary database present; supply the passphrase to cross-check it".into());
+        v.notes
+            .push("OneLibrary database present; supply the passphrase to cross-check it".into());
     }
     v
 }

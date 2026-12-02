@@ -29,7 +29,10 @@ pub fn merge3<T: PartialEq + Clone>(base: &T, a: &T, b: &T) -> Merge3<T> {
         (true, false) => Merge3::TakeA(a.clone()),
         (false, true) => Merge3::TakeB(b.clone()),
         (true, true) if a == b => Merge3::Converged(a.clone()),
-        (true, true) => Merge3::Conflict { a: a.clone(), b: b.clone() },
+        (true, true) => Merge3::Conflict {
+            a: a.clone(),
+            b: b.clone(),
+        },
     }
 }
 
@@ -49,15 +52,29 @@ pub const MAX_LCS_CELLS: usize = 4_000_000;
 /// Three-way merge of ordered sequences that may contain repeats (playlist
 /// entries). Non-overlapping insertions, removals and moves made on different
 /// sides combine; overlapping edits are a conflict.
-pub fn diff3<T: PartialEq + Clone + Debug>(base: &[T], a: &[T], b: &[T]) -> Result<Vec<T>, SequenceConflict> {
+pub fn diff3<T: PartialEq + Clone + Debug>(
+    base: &[T],
+    a: &[T],
+    b: &[T],
+) -> Result<Vec<T>, SequenceConflict> {
     if a == base {
         return Ok(b.to_vec());
     }
     if b == base || a == b {
         return Ok(a.to_vec());
     }
-    let ma = lcs_map(base, a).ok_or(SequenceConflict { base_start: 0, base_len: base.len(), a_len: a.len(), b_len: b.len() })?;
-    let mb = lcs_map(base, b).ok_or(SequenceConflict { base_start: 0, base_len: base.len(), a_len: a.len(), b_len: b.len() })?;
+    let ma = lcs_map(base, a).ok_or(SequenceConflict {
+        base_start: 0,
+        base_len: base.len(),
+        a_len: a.len(),
+        b_len: b.len(),
+    })?;
+    let mb = lcs_map(base, b).ok_or(SequenceConflict {
+        base_start: 0,
+        base_len: base.len(),
+        a_len: a.len(),
+        b_len: b.len(),
+    })?;
     let mut out = Vec::with_capacity(a.len().max(b.len()));
     let (mut o, mut ia, mut ib) = (0usize, 0usize, 0usize);
     loop {
@@ -80,7 +97,12 @@ pub fn diff3<T: PartialEq + Clone + Debug>(base: &[T], a: &[T], b: &[T]) -> Resu
         } else if cbb == cb_ || ca == cbb {
             out.extend_from_slice(ca);
         } else {
-            return Err(SequenceConflict { base_start: o, base_len: cb_.len(), a_len: ca.len(), b_len: cbb.len() });
+            return Err(SequenceConflict {
+                base_start: o,
+                base_len: cb_.len(),
+                a_len: ca.len(),
+                b_len: cbb.len(),
+            });
         }
         match sync {
             Some((k, x, y)) => {
@@ -104,7 +126,10 @@ fn lcs_map<T: PartialEq>(base: &[T], other: &[T]) -> Option<Vec<Option<usize>>> 
         pre += 1;
     }
     let mut suf = 0;
-    while suf < base.len() - pre && suf < other.len() - pre && base[base.len() - 1 - suf] == other[other.len() - 1 - suf] {
+    while suf < base.len() - pre
+        && suf < other.len() - pre
+        && base[base.len() - 1 - suf] == other[other.len() - 1 - suf]
+    {
         map[base.len() - 1 - suf] = Some(other.len() - 1 - suf);
         suf += 1;
     }

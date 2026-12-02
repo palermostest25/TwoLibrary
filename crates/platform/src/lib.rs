@@ -14,11 +14,7 @@ use std::path::PathBuf;
 
 /// `macos-aarch64`, `windows-x86_64`, `linux-x86_64`, ...
 pub fn platform_id() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "macos",
-        "windows" => "windows",
-        o => o,
-    };
+    let os = std::env::consts::OS;
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
@@ -30,7 +26,9 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("TWOLIBRARY_HOME") {
         return PathBuf::from(p);
     }
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("TwoLibrary")
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("TwoLibrary")
 }
 
 pub fn home_dir() -> Option<PathBuf> {

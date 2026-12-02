@@ -19,7 +19,8 @@ use super::rows::{self, MyTag, TrackRow};
 pub const NUM_TABLES: u32 = 20;
 
 /// rekordbox's four default My Tag columns.
-pub const DEFAULT_MY_TAG_COLUMNS: [&str; 4] = ["Genre", "Components", "Situation", "Untitled Column"];
+pub const DEFAULT_MY_TAG_COLUMNS: [&str; 4] =
+    ["Genre", "Components", "Situation", "Untitled Column"];
 
 /// Tables in `exportExt.pdb`: rekordbox writes nine, of which only the My Tag
 /// ones (0x03, 0x04) and the row naming their database (0x07) carry rows.

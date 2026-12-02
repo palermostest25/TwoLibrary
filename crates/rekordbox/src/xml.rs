@@ -67,8 +67,15 @@ pub fn write_xml(snap: &LibrarySnapshot, opts: &XmlOptions) -> String {
     let ids = track_ids(snap);
     let mut x = String::new();
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
-    let _ = writeln!(x, "  <PRODUCT Name=\"TwoLibrary\" Version=\"{}\" Company=\"TwoLibrary\"/>", esc(&opts.product_version));
-    let tracks: Vec<_> = snap.live_tracks().filter(|t| t.local_path.is_some()).collect();
+    let _ = writeln!(
+        x,
+        "  <PRODUCT Name=\"TwoLibrary\" Version=\"{}\" Company=\"TwoLibrary\"/>",
+        esc(&opts.product_version)
+    );
+    let tracks: Vec<_> = snap
+        .live_tracks()
+        .filter(|t| t.local_path.is_some())
+        .collect();
     let _ = writeln!(x, "  <COLLECTION Entries=\"{}\">", tracks.len());
     for t in &tracks {
         let id = ids[&t.native_id];
@@ -81,7 +88,11 @@ pub fn write_xml(snap: &LibrarySnapshot, opts: &XmlOptions) -> String {
             t.duration_ms.map(|d| d / 1000).unwrap_or(0),
             esc(&to_file_url(t.local_path.as_ref().unwrap()))
         );
-        let cues = snap.cues.get(&t.native_id).map(|v| v.as_slice()).unwrap_or(&[]);
+        let cues = snap
+            .cues
+            .get(&t.native_id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
         if cues.is_empty() {
             x.push_str("/>\n");
             continue;
@@ -95,13 +106,22 @@ pub fn write_xml(snap: &LibrarySnapshot, opts: &XmlOptions) -> String {
                 (true, Some(s)) => s as i64,
                 _ => -1,
             };
-            let _ = write!(x, "      <POSITION_MARK Name=\"{}\" Type=\"{ty}\" Start=\"{:.3}\"", esc(c.label.as_deref().unwrap_or("")), c.start_us as f64 / 1e6);
+            let _ = write!(
+                x,
+                "      <POSITION_MARK Name=\"{}\" Type=\"{ty}\" Start=\"{:.3}\"",
+                esc(c.label.as_deref().unwrap_or("")),
+                c.start_us as f64 / 1e6
+            );
             if let (true, Some(e)) = (c.kind.is_loop(), c.end_us) {
                 let _ = write!(x, " End=\"{:.3}\"", e as f64 / 1e6);
             }
             let _ = write!(x, " Num=\"{num}\"");
             if let Some(rgb) = c.color.as_ref().and_then(|c| c.rgb) {
-                let _ = write!(x, " Red=\"{}\" Green=\"{}\" Blue=\"{}\"", rgb[0], rgb[1], rgb[2]);
+                let _ = write!(
+                    x,
+                    " Red=\"{}\" Green=\"{}\" Blue=\"{}\"",
+                    rgb[0], rgb[1], rgb[2]
+                );
             }
             x.push_str("/>\n");
         }
@@ -109,7 +129,8 @@ pub fn write_xml(snap: &LibrarySnapshot, opts: &XmlOptions) -> String {
     }
     x.push_str("  </COLLECTION>\n  <PLAYLISTS>\n");
     // Children by parent, ordered by native sort index then name.
-    let mut children: BTreeMap<Option<String>, Vec<&twolibrary_core::model::Playlist>> = BTreeMap::new();
+    let mut children: BTreeMap<Option<String>, Vec<&twolibrary_core::model::Playlist>> =
+        BTreeMap::new();
     for p in snap.playlists.values() {
         let include = match p.kind {
             PlaylistKind::Folder | PlaylistKind::Static => true,
@@ -117,23 +138,48 @@ pub fn write_xml(snap: &LibrarySnapshot, opts: &XmlOptions) -> String {
             PlaylistKind::Other => false,
         };
         if include {
-            children.entry(p.parent_native_id.clone()).or_default().push(p);
+            children
+                .entry(p.parent_native_id.clone())
+                .or_default()
+                .push(p);
         }
     }
     for v in children.values_mut() {
         v.sort_by(|a, b| a.sort_index.cmp(&b.sort_index).then(a.name.cmp(&b.name)));
     }
-    fn node(x: &mut String, children: &BTreeMap<Option<String>, Vec<&twolibrary_core::model::Playlist>>, ids: &BTreeMap<String, u64>, parent: Option<String>, depth: usize) {
+    fn node(
+        x: &mut String,
+        children: &BTreeMap<Option<String>, Vec<&twolibrary_core::model::Playlist>>,
+        ids: &BTreeMap<String, u64>,
+        parent: Option<String>,
+        depth: usize,
+    ) {
         let pad = "  ".repeat(depth + 2);
         for p in children.get(&parent).map(|v| v.as_slice()).unwrap_or(&[]) {
             if p.kind == PlaylistKind::Folder {
-                let n = children.get(&Some(p.native_id.clone())).map(|v| v.len()).unwrap_or(0);
-                let _ = writeln!(x, "{pad}<NODE Type=\"0\" Name=\"{}\" Count=\"{n}\">", esc(&p.name));
+                let n = children
+                    .get(&Some(p.native_id.clone()))
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+                let _ = writeln!(
+                    x,
+                    "{pad}<NODE Type=\"0\" Name=\"{}\" Count=\"{n}\">",
+                    esc(&p.name)
+                );
                 node(x, children, ids, Some(p.native_id.clone()), depth + 1);
                 let _ = writeln!(x, "{pad}</NODE>");
             } else {
-                let keys: Vec<u64> = p.entries.iter().filter_map(|e| ids.get(&e.track_native_id).copied()).collect();
-                let _ = writeln!(x, "{pad}<NODE Type=\"1\" Name=\"{}\" KeyType=\"0\" Entries=\"{}\">", esc(&p.name), keys.len());
+                let keys: Vec<u64> = p
+                    .entries
+                    .iter()
+                    .filter_map(|e| ids.get(&e.track_native_id).copied())
+                    .collect();
+                let _ = writeln!(
+                    x,
+                    "{pad}<NODE Type=\"1\" Name=\"{}\" KeyType=\"0\" Entries=\"{}\">",
+                    esc(&p.name),
+                    keys.len()
+                );
                 for k in keys {
                     let _ = writeln!(x, "{pad}  <TRACK Key=\"{k}\"/>");
                 }
@@ -209,7 +255,9 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
                         }
                     }
                     "NODE" => {
-                        let n = stack.pop().ok_or_else(|| XmlError::Structure("unbalanced NODE".into()))?;
+                        let n = stack
+                            .pop()
+                            .ok_or_else(|| XmlError::Structure("unbalanced NODE".into()))?;
                         match stack.last_mut() {
                             Some(p) => p.children.push(n),
                             None => lib.root = Some(n),
@@ -225,7 +273,10 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
         let mut attrs: BTreeMap<String, String> = BTreeMap::new();
         for a in e.attributes() {
             let a = a.map_err(|e| XmlError::Parse(e.to_string()))?;
-            let v = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).map_err(|e| XmlError::Parse(e.to_string()))?.into_owned();
+            let v = a
+                .normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                .map_err(|e| XmlError::Parse(e.to_string()))?
+                .into_owned();
             attrs.insert(a.key.as_ref().to_string(), v);
         }
         let num = |k: &str| attrs.get(k).and_then(|v| v.parse::<f64>().ok());
@@ -233,7 +284,9 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
             "COLLECTION" => in_collection = !empty,
             "TRACK" if in_collection => {
                 let t = XmlTrack {
-                    id: num("TrackID").ok_or_else(|| XmlError::Structure("TRACK without TrackID".into()))? as u64,
+                    id: num("TrackID")
+                        .ok_or_else(|| XmlError::Structure("TRACK without TrackID".into()))?
+                        as u64,
                     name: attrs.get("Name").cloned().unwrap_or_default(),
                     artist: attrs.get("Artist").cloned().unwrap_or_default(),
                     location: attrs.get("Location").cloned().unwrap_or_default(),
@@ -246,7 +299,9 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
                 }
             }
             "POSITION_MARK" => {
-                let t = cur_track.as_mut().ok_or_else(|| XmlError::Structure("POSITION_MARK outside TRACK".into()))?;
+                let t = cur_track
+                    .as_mut()
+                    .ok_or_else(|| XmlError::Structure("POSITION_MARK outside TRACK".into()))?;
                 t.marks.push(XmlMark {
                     name: attrs.get("Name").cloned().unwrap_or_default(),
                     ty: num("Type").unwrap_or(0.0) as i64,
@@ -256,11 +311,22 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
                 });
             }
             "TRACK" => {
-                let k = num("Key").ok_or_else(|| XmlError::Structure("playlist TRACK without Key".into()))? as u64;
-                stack.last_mut().ok_or_else(|| XmlError::Structure("TRACK outside NODE".into()))?.keys.push(k);
+                let k = num("Key")
+                    .ok_or_else(|| XmlError::Structure("playlist TRACK without Key".into()))?
+                    as u64;
+                stack
+                    .last_mut()
+                    .ok_or_else(|| XmlError::Structure("TRACK outside NODE".into()))?
+                    .keys
+                    .push(k);
             }
             "NODE" => {
-                let n = XmlNode { name: attrs.get("Name").cloned().unwrap_or_default(), is_folder: attrs.get("Type").map(|v| v == "0").unwrap_or(true), children: vec![], keys: vec![] };
+                let n = XmlNode {
+                    name: attrs.get("Name").cloned().unwrap_or_default(),
+                    is_folder: attrs.get("Type").map(|v| v == "0").unwrap_or(true),
+                    children: vec![],
+                    keys: vec![],
+                };
                 if empty {
                     match stack.last_mut() {
                         Some(p) => p.children.push(n),
@@ -277,7 +343,10 @@ pub fn read_xml(text: &str) -> Result<XmlLibrary, XmlError> {
     fn check(n: &XmlNode, t: &BTreeMap<u64, XmlTrack>) -> Result<(), XmlError> {
         for k in &n.keys {
             if !t.contains_key(k) {
-                return Err(XmlError::Structure(format!("playlist {:?} refers to missing TrackID {k}", n.name)));
+                return Err(XmlError::Structure(format!(
+                    "playlist {:?} refers to missing TrackID {k}",
+                    n.name
+                )));
             }
         }
         n.children.iter().try_for_each(|c| check(c, t))

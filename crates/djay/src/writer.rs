@@ -27,7 +27,9 @@ use uuid::Uuid;
 pub enum WriteError {
     #[error("operation {0} targets rekordbox, not djay")]
     WrongTarget(String),
-    #[error("operation {op} needs capabilities that are not validated for this djay build: {missing}")]
+    #[error(
+        "operation {op} needs capabilities that are not validated for this djay build: {missing}"
+    )]
     NotValidated { op: String, missing: String },
     #[error(transparent)]
     Txn(#[from] TxnError),
@@ -55,7 +57,11 @@ fn pre(msg: impl Into<String>) -> TxnError {
 
 fn load(conn: &Connection, coll: &str, key: &str) -> Result<Option<Vec<u8>>, TxnError> {
     Ok(conn
-        .query_row("SELECT data FROM database2 WHERE collection=?1 AND key=?2", params![coll, key], |r| r.get::<_, Option<Vec<u8>>>(0))
+        .query_row(
+            "SELECT data FROM database2 WHERE collection=?1 AND key=?2",
+            params![coll, key],
+            |r| r.get::<_, Option<Vec<u8>>>(0),
+        )
         .optional()?
         .flatten())
 }
@@ -65,7 +71,9 @@ fn load_doc(conn: &Connection, coll: &str, key: &str) -> Result<Option<Document>
         None => Ok(None),
         Some(b) => {
             if !tsaf::is_canonical(&b) {
-                return Err(pre(format!("{coll}/{key} does not re-encode byte-exactly; refusing to edit it")));
+                return Err(pre(format!(
+                    "{coll}/{key} does not re-encode byte-exactly; refusing to edit it"
+                )));
             }
             Ok(Some(tsaf::decode(&b).map_err(|e| pre(e.to_string()))?))
         }
@@ -77,15 +85,24 @@ fn store(conn: &Connection, coll: &str, key: &str, doc: &Document) -> Result<(),
     if !tsaf::is_canonical(&b) {
         return Err(pre("encoded record is not canonical"));
     }
-    let n = conn.execute("UPDATE database2 SET data=?3 WHERE collection=?1 AND key=?2", params![coll, key, b])?;
+    let n = conn.execute(
+        "UPDATE database2 SET data=?3 WHERE collection=?1 AND key=?2",
+        params![coll, key, b],
+    )?;
     if n == 0 {
-        conn.execute("INSERT INTO database2(collection, key, data, metadata) VALUES (?1, ?2, ?3, NULL)", params![coll, key, b])?;
+        conn.execute(
+            "INSERT INTO database2(collection, key, data, metadata) VALUES (?1, ?2, ?3, NULL)",
+            params![coll, key, b],
+        )?;
     }
     Ok(())
 }
 
 fn delete(conn: &Connection, coll: &str, key: &str) -> Result<(), TxnError> {
-    conn.execute("DELETE FROM database2 WHERE collection=?1 AND key=?2", params![coll, key])?;
+    conn.execute(
+        "DELETE FROM database2 WHERE collection=?1 AND key=?2",
+        params![coll, key],
+    )?;
     Ok(())
 }
 
@@ -112,7 +129,10 @@ fn write_cue_fields(o: &mut Object, c: &Cue) -> Result<(), TxnError> {
     }
     if let Some(col) = &c.color {
         if col.palette == "djay.colorIndex" {
-            o.set("colorIndex", Value::int(col.value.clamp(0, u32::MAX as i64) as u32));
+            o.set(
+                "colorIndex",
+                Value::int(col.value.clamp(0, u32::MAX as i64) as u32),
+            );
         }
         // Colours from another palette are left to djay's default: no
         // validated mapping exists.
@@ -131,7 +151,8 @@ fn new_cue_object(c: &Cue) -> Result<Object, TxnError> {
     if let Some(cm) = comment {
         o.fields.push((Some("comment".into()), cm));
     }
-    o.fields.push((Some("number".into()), Value::int(slot as u32)));
+    o.fields
+        .push((Some("number".into()), Value::int(slot as u32)));
     if let Some(ci) = o.remove("colorIndex") {
         o.fields.push((Some("colorIndex".into()), ci));
     }
@@ -142,7 +163,10 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
     for c in changes {
         if let Some(a) = &c.after {
             if !a.kind.is_hot() {
-                return Err(pre(format!("{} cannot be stored in djay (no memory cues)", c.key)));
+                return Err(pre(format!(
+                    "{} cannot be stored in djay (no memory cues)",
+                    c.key
+                )));
             }
         }
     }
@@ -153,35 +177,70 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
                 return Err(pre(format!("cue record for {key} disappeared")));
             }
             // Build a record from this track's own title id (as djay does).
-            let tid = load_doc(conn, TITLE_IDS, key)?.ok_or_else(|| pre(format!("track {key} has no title record")))?;
+            let tid = load_doc(conn, TITLE_IDS, key)?
+                .ok_or_else(|| pre(format!("track {key} has no title record")))?;
             Document {
                 version: (3, 3),
                 root: Value::Object(Object {
                     class: "ADCMediaItemUserData".into(),
                     fields: vec![
                         (Some("uuid".into()), Value::Str(key.into())),
-                        (Some("titleIDs".into()), Value::Array { tag: 0x0b, items: vec![tid.root] }),
-                        (Some("cuePoints".into()), Value::Array { tag: 0x0a, items: vec![] }),
+                        (
+                            Some("titleIDs".into()),
+                            Value::Array {
+                                tag: 0x0b,
+                                items: vec![tid.root],
+                            },
+                        ),
+                        (
+                            Some("cuePoints".into()),
+                            Value::Array {
+                                tag: 0x0a,
+                                items: vec![],
+                            },
+                        ),
                     ],
                 }),
             }
         }
     };
     // Preconditions against the current record.
-    let current: BTreeMap<CueSlotKey, Cue> = cues_of(&doc).ok_or_else(|| pre("cue record shape changed"))?.into_iter().map(|c| (c.key(), c)).collect();
+    let current: BTreeMap<CueSlotKey, Cue> = cues_of(&doc)
+        .ok_or_else(|| pre("cue record shape changed"))?
+        .into_iter()
+        .map(|c| (c.key(), c))
+        .collect();
     for c in changes {
         if current.get(&c.key) != c.before.as_ref() {
-            return Err(pre(format!("{} on track {key} changed since planning", c.key)));
+            return Err(pre(format!(
+                "{} on track {key} changed since planning",
+                c.key
+            )));
         }
     }
-    let root = doc.root.as_object_mut().ok_or_else(|| pre("root is not an object"))?;
+    let root = doc
+        .root
+        .as_object_mut()
+        .ok_or_else(|| pre("root is not an object"))?;
     if root.get("cuePoints").is_none() {
-        root.set("cuePoints", Value::Array { tag: 0x0a, items: vec![] });
+        root.set(
+            "cuePoints",
+            Value::Array {
+                tag: 0x0a,
+                items: vec![],
+            },
+        );
     }
-    let Some(Value::Array { items, .. }) = root.get_mut("cuePoints") else { return Err(pre("cuePoints is not an array")) };
+    let Some(Value::Array { items, .. }) = root.get_mut("cuePoints") else {
+        return Err(pre("cuePoints is not an array"));
+    };
     for c in changes {
-        let CueSlotKey::Hot(slot) = c.key else { return Err(pre("memory cues are not supported in djay")) };
-        let idx = items.iter().position(|v| v.as_object().is_some_and(|o| cue_object_matches(o, slot)));
+        let CueSlotKey::Hot(slot) = c.key else {
+            return Err(pre("memory cues are not supported in djay"));
+        };
+        let idx = items
+            .iter()
+            .position(|v| v.as_object().is_some_and(|o| cue_object_matches(o, slot)));
         match (&c.after, idx) {
             (None, Some(i)) => {
                 items.remove(i);
@@ -191,7 +250,12 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
             (Some(a), None) => {
                 let pos = items
                     .iter()
-                    .position(|v| v.as_object().and_then(|o| o.get("number")).and_then(|n| n.as_int()).is_some_and(|n| n > slot as i64))
+                    .position(|v| {
+                        v.as_object()
+                            .and_then(|o| o.get("number"))
+                            .and_then(|n| n.as_int())
+                            .is_some_and(|n| n > slot as i64)
+                    })
                     .unwrap_or(items.len());
                 items.insert(pos, Value::Object(new_cue_object(a)?));
             }
@@ -206,25 +270,42 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
 }
 
 fn playlist_doc(conn: &Connection, id: &str) -> Result<Document, TxnError> {
-    let d = load_doc(conn, PLAYLISTS, id)?.ok_or_else(|| pre(format!("playlist {id} disappeared")))?;
-    let o = d.root.as_object().ok_or_else(|| pre("playlist root is not an object"))?;
-    if o.class != "ADCMediaItemPlaylist" || o.fields.iter().any(|(k, _)| !k.as_deref().is_some_and(|k| library::PLAYLIST_FIELDS.contains(&k))) {
+    let d =
+        load_doc(conn, PLAYLISTS, id)?.ok_or_else(|| pre(format!("playlist {id} disappeared")))?;
+    let o = d
+        .root
+        .as_object()
+        .ok_or_else(|| pre("playlist root is not an object"))?;
+    if o.class != "ADCMediaItemPlaylist"
+        || o.fields.iter().any(|(k, _)| {
+            !k.as_deref()
+                .is_some_and(|k| library::PLAYLIST_FIELDS.contains(&k))
+        })
+    {
         return Err(pre(format!("playlist {id} has an unknown shape")));
     }
     Ok(d)
 }
 
-fn current_entries(conn: &Connection, id: &str, d: &Document) -> Result<Vec<(String, String)>, TxnError> {
+fn current_entries(
+    conn: &Connection,
+    id: &str,
+    d: &Document,
+) -> Result<Vec<(String, String)>, TxnError> {
     let o = d.root.as_object().unwrap();
     let mut out = Vec::new();
     for it in o.get("itemUUIDs").and_then(|v| v.as_items()).unwrap_or(&[]) {
         let u = it.as_str().ok_or_else(|| pre("non-string item uuid"))?;
-        let item = load_doc(conn, PLAYLIST_ITEMS, u)?.ok_or_else(|| pre(format!("item {u} missing")))?;
+        let item =
+            load_doc(conn, PLAYLIST_ITEMS, u)?.ok_or_else(|| pre(format!("item {u} missing")))?;
         let io = item.root.as_object().ok_or_else(|| pre("item root"))?;
         if io.str("playlistUUID") != Some(id) {
             return Err(pre(format!("item {u} belongs to another playlist")));
         }
-        out.push((u.to_string(), io.str("mediaItemUUID").unwrap_or_default().to_string()));
+        out.push((
+            u.to_string(),
+            io.str("mediaItemUUID").unwrap_or_default().to_string(),
+        ));
     }
     Ok(out)
 }
@@ -247,15 +328,25 @@ fn item_doc(uuid: &str, playlist: &str, track: &str) -> Document {
     }
 }
 
-fn set_entries(conn: &Connection, id: &str, expected: &[String], desired: &[String], touched: &mut BTreeSet<(String, String)>) -> Result<(), TxnError> {
+fn set_entries(
+    conn: &Connection,
+    id: &str,
+    expected: &[String],
+    desired: &[String],
+    touched: &mut BTreeSet<(String, String)>,
+) -> Result<(), TxnError> {
     let mut d = playlist_doc(conn, id)?;
     let cur = current_entries(conn, id, &d)?;
     let cur_tracks: Vec<String> = cur.iter().map(|(_, t)| t.clone()).collect();
     if cur_tracks != expected {
-        return Err(pre(format!("entries of playlist {id} changed since planning")));
+        return Err(pre(format!(
+            "entries of playlist {id} changed since planning"
+        )));
     }
     for t in desired {
-        if load(conn, TITLE_IDS, t)?.is_none() && load(conn, "localMediaItemLocations", t)?.is_none() {
+        if load(conn, TITLE_IDS, t)?.is_none()
+            && load(conn, "localMediaItemLocations", t)?.is_none()
+        {
             return Err(pre(format!("track {t} is not in the djay library")));
         }
     }
@@ -263,7 +354,10 @@ fn set_entries(conn: &Connection, id: &str, expected: &[String], desired: &[Stri
     let mut pool: Vec<Option<(String, String)>> = cur.into_iter().map(Some).collect();
     let mut new_ids = Vec::with_capacity(desired.len());
     for t in desired {
-        match pool.iter_mut().find(|p| p.as_ref().is_some_and(|(_, tt)| tt == t)) {
+        match pool
+            .iter_mut()
+            .find(|p| p.as_ref().is_some_and(|(_, tt)| tt == t))
+        {
             Some(slot) => new_ids.push(slot.take().unwrap().0),
             None => {
                 let u = new_uuid();
@@ -282,7 +376,13 @@ fn set_entries(conn: &Connection, id: &str, expected: &[String], desired: &[Stri
         Some(Value::Array { tag, .. }) => *tag,
         _ => 0x0c,
     };
-    o.set("itemUUIDs", Value::Array { tag, items: new_ids.into_iter().map(Value::Str).collect() });
+    o.set(
+        "itemUUIDs",
+        Value::Array {
+            tag,
+            items: new_ids.into_iter().map(Value::Str).collect(),
+        },
+    );
     store(conn, PLAYLISTS, id, &d)
 }
 
@@ -291,10 +391,19 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
     let mut t = BTreeSet::new();
     for op in ops {
         match &op.action {
-            Action::UpdateCues { track_native_id, .. } => {
+            Action::UpdateCues {
+                track_native_id, ..
+            } => {
                 t.insert((USER_DATA.into(), track_native_id.clone()));
             }
-            Action::SetPlaylistEntries { playlist_native_id: id, .. } | Action::DeletePlaylist { playlist_native_id: id, .. } => {
+            Action::SetPlaylistEntries {
+                playlist_native_id: id,
+                ..
+            }
+            | Action::DeletePlaylist {
+                playlist_native_id: id,
+                ..
+            } => {
                 t.insert((PLAYLISTS.into(), id.clone()));
                 if let Some(d) = load_doc(conn, PLAYLISTS, id)? {
                     for (u, _) in current_entries(conn, id, &d).unwrap_or_default() {
@@ -302,7 +411,14 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
                     }
                 }
             }
-            Action::RenamePlaylist { playlist_native_id: id, .. } | Action::MovePlaylist { playlist_native_id: id, .. } => {
+            Action::RenamePlaylist {
+                playlist_native_id: id,
+                ..
+            }
+            | Action::MovePlaylist {
+                playlist_native_id: id,
+                ..
+            } => {
                 t.insert((PLAYLISTS.into(), id.clone()));
             }
             Action::CreatePlaylist { .. } => {}
@@ -314,9 +430,17 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
 pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, WriteError> {
     let mine: Vec<&Op> = ops.iter().filter(|o| o.target == Side::Djay).collect();
     for op in &mine {
-        let missing: Vec<String> = op.requires.iter().filter(|c| !setup.capabilities.contains(c)).map(|c| format!("{c:?}")).collect();
+        let missing: Vec<String> = op
+            .requires
+            .iter()
+            .filter(|c| !setup.capabilities.contains(c))
+            .map(|c| format!("{c:?}"))
+            .collect();
         if !missing.is_empty() {
-            return Err(WriteError::NotValidated { op: op.op_id.clone(), missing: missing.join(", ") });
+            return Err(WriteError::NotValidated {
+                op: op.op_id.clone(),
+                missing: missing.join(", "),
+            });
         }
     }
     let ctx = WriteContext {
@@ -327,11 +451,15 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
         backup_root: setup.backup_root,
         journal_dir: setup.journal_dir,
         plan_id: setup.plan_id,
-        ops: mine.iter().map(|o| format!("{} {}", o.op_id, o.action.summary())).collect(),
+        ops: mine
+            .iter()
+            .map(|o| format!("{} {}", o.op_id, o.action.summary()))
+            .collect(),
     };
     // Rows the plan may change: determined up front from the live database
     // (the app is closed), extended with rows created during the write.
-    let pre_conn = twolibrary_platform::sqlite::open_read_only(setup.db_path, None).map_err(TxnError::from)?;
+    let pre_conn =
+        twolibrary_platform::sqlite::open_read_only(setup.db_path, None).map_err(TxnError::from)?;
     let touched = std::cell::RefCell::new(touched_keys(&pre_conn, &mine)?);
     drop(pre_conn);
     let created: std::cell::RefCell<BTreeMap<Uuid, String>> = Default::default();
@@ -341,11 +469,14 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
             "database2" => match (&v.get(1), &v.get(2)) {
                 (Some(V::Text(c)), Some(V::Text(k))) => {
                     touched.borrow().contains(&(c.clone(), k.clone()))
-                        || ((c == PLAYLISTS || c == PLAYLIST_ITEMS) && created_or_new(&touched.borrow(), c, k))
+                        || ((c == PLAYLISTS || c == PLAYLIST_ITEMS)
+                            && created_or_new(&touched.borrow(), c, k))
                 }
                 _ => false,
             },
-            "yap2" => matches!((&v.first(), &v.get(1)), (Some(V::Text(e)), Some(V::Text(k))) if e.is_empty() && k == "snapshot"),
+            "yap2" => {
+                matches!((&v.first(), &v.get(1)), (Some(V::Text(e)), Some(V::Text(k))) if e.is_empty() && k == "snapshot")
+            }
             _ => false,
         }
     };
@@ -356,9 +487,23 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
             let mut t = touched.borrow_mut();
             for op in &mine {
                 match &op.action {
-                    Action::UpdateCues { track_native_id, changes, .. } => apply_cue_changes(conn, track_native_id, changes)?,
-                    Action::SetPlaylistEntries { playlist_native_id, expected, desired, .. } => set_entries(conn, playlist_native_id, expected, desired, &mut t)?,
-                    Action::RenamePlaylist { playlist_native_id, expected, desired, .. } => {
+                    Action::UpdateCues {
+                        track_native_id,
+                        changes,
+                        ..
+                    } => apply_cue_changes(conn, track_native_id, changes)?,
+                    Action::SetPlaylistEntries {
+                        playlist_native_id,
+                        expected,
+                        desired,
+                        ..
+                    } => set_entries(conn, playlist_native_id, expected, desired, &mut t)?,
+                    Action::RenamePlaylist {
+                        playlist_native_id,
+                        expected,
+                        desired,
+                        ..
+                    } => {
                         let mut d = playlist_doc(conn, playlist_native_id)?;
                         let o = d.root.as_object_mut().unwrap();
                         if o.str("name") != Some(expected.as_str()) {
@@ -367,7 +512,12 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         o.set("name", Value::Str(desired.clone()));
                         store(conn, PLAYLISTS, playlist_native_id, &d)?;
                     }
-                    Action::MovePlaylist { playlist_native_id, expected_parent, desired_parent, .. } => {
+                    Action::MovePlaylist {
+                        playlist_native_id,
+                        expected_parent,
+                        desired_parent,
+                        ..
+                    } => {
                         let mut d = playlist_doc(conn, playlist_native_id)?;
                         let o = d.root.as_object_mut().unwrap();
                         let cur = o.str("parentUUID").map(String::from);
@@ -376,17 +526,27 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         if cur_norm.as_ref() != expected_parent.as_ref() {
                             return Err(pre("playlist was moved since planning"));
                         }
-                        let dest = desired_parent.clone().or(root).ok_or_else(|| pre("cannot determine the root folder"))?;
+                        let dest = desired_parent
+                            .clone()
+                            .or(root)
+                            .ok_or_else(|| pre("cannot determine the root folder"))?;
                         o.set("parentUUID", Value::Str(dest));
                         store(conn, PLAYLISTS, playlist_native_id, &d)?;
                     }
-                    Action::CreatePlaylist { canonical, parent_native_id, name, kind, entries } => {
+                    Action::CreatePlaylist {
+                        canonical,
+                        parent_native_id,
+                        name,
+                        kind,
+                        entries,
+                    } => {
                         if *kind != PlaylistKind::Static {
                             return Err(pre("creating djay folders is not supported"));
                         }
                         let parent = match parent_native_id {
                             Some(p) => p.clone(),
-                            None => root_parent(conn)?.ok_or_else(|| pre("cannot determine the root folder"))?,
+                            None => root_parent(conn)?
+                                .ok_or_else(|| pre("cannot determine the root folder"))?,
                         };
                         let id = new_uuid();
                         let doc = Document {
@@ -398,7 +558,13 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                                     (Some("name".into()), Value::Str(name.clone())),
                                     (Some("parentUUID".into()), Value::Str(parent)),
                                     (Some("type".into()), Value::int(1)),
-                                    (Some("itemUUIDs".into()), Value::Array { tag: 0x0c, items: vec![] }),
+                                    (
+                                        Some("itemUUIDs".into()),
+                                        Value::Array {
+                                            tag: 0x0c,
+                                            items: vec![],
+                                        },
+                                    ),
                                 ],
                             }),
                         };
@@ -407,12 +573,19 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         set_entries(conn, &id, &[], entries, &mut t)?;
                         created.borrow_mut().insert(*canonical, id);
                     }
-                    Action::DeletePlaylist { playlist_native_id, expected_name, expected_entries, .. } => {
+                    Action::DeletePlaylist {
+                        playlist_native_id,
+                        expected_name,
+                        expected_entries,
+                        ..
+                    } => {
                         let d = playlist_doc(conn, playlist_native_id)?;
                         let o = d.root.as_object().unwrap();
                         let cur = current_entries(conn, playlist_native_id, &d)?;
                         let tracks: Vec<String> = cur.iter().map(|(_, t)| t.clone()).collect();
-                        if o.str("name") != Some(expected_name.as_str()) || &tracks != expected_entries {
+                        if o.str("name") != Some(expected_name.as_str())
+                            || &tracks != expected_entries
+                        {
                             return Err(pre("playlist changed since planning; not deleting"));
                         }
                         let children: i64 = conn.query_row(
@@ -437,7 +610,10 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
         },
         |ro| verify_after(ro, &mine, &created.borrow()),
     )?;
-    Ok(DjayApplied { journal, created: created.into_inner() })
+    Ok(DjayApplied {
+        journal,
+        created: created.into_inner(),
+    })
 }
 
 fn created_or_new(touched: &BTreeSet<(String, String)>, coll: &str, key: &str) -> bool {
@@ -450,7 +626,9 @@ fn root_parent(conn: &Connection) -> Result<Option<String>, TxnError> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut ids = BTreeSet::new();
     let mut st = conn.prepare("SELECT key, data FROM database2 WHERE collection=?1")?;
-    let rows: Vec<(String, Vec<u8>)> = st.query_map([PLAYLISTS], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let rows: Vec<(String, Vec<u8>)> = st
+        .query_map([PLAYLISTS], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     for (k, b) in &rows {
         ids.insert(k.clone());
         if let Ok(d) = tsaf::decode(b) {
@@ -459,56 +637,118 @@ fn root_parent(conn: &Connection) -> Result<Option<String>, TxnError> {
             }
         }
     }
-    let candidates: Vec<(String, usize)> = counts.into_iter().filter(|(p, _)| !ids.contains(p)).collect();
-    Ok(if candidates.len() == 1 { Some(candidates[0].0.clone()) } else { None })
+    let candidates: Vec<(String, usize)> = counts
+        .into_iter()
+        .filter(|(p, _)| !ids.contains(p))
+        .collect();
+    Ok(if candidates.len() == 1 {
+        Some(candidates[0].0.clone())
+    } else {
+        None
+    })
 }
 
-fn verify_after(ro: &Connection, ops: &[&Op], created: &BTreeMap<Uuid, String>) -> Result<(), TxnError> {
-    let read = library::read(ro, SourceInfo::default()).map_err(|e| TxnError::Verify(e.to_string()))?;
+fn verify_after(
+    ro: &Connection,
+    ops: &[&Op],
+    created: &BTreeMap<Uuid, String>,
+) -> Result<(), TxnError> {
+    let read =
+        library::read(ro, SourceInfo::default()).map_err(|e| TxnError::Verify(e.to_string()))?;
     let snap = &read.snapshot;
     for op in ops {
         match &op.action {
-            Action::UpdateCues { track_native_id, changes, .. } => {
-                let cues = snap.cues.get(track_native_id).ok_or_else(|| TxnError::Verify(format!("cues of {track_native_id} unreadable after write")))?;
+            Action::UpdateCues {
+                track_native_id,
+                changes,
+                ..
+            } => {
+                let cues = snap.cues.get(track_native_id).ok_or_else(|| {
+                    TxnError::Verify(format!("cues of {track_native_id} unreadable after write"))
+                })?;
                 let idx: BTreeMap<CueSlotKey, &Cue> = cues.iter().map(|c| (c.key(), c)).collect();
                 for c in changes {
                     let got = idx.get(&c.key);
                     let ok = match (&c.after, got) {
                         (None, None) => true,
-                        (Some(a), Some(g)) => g.start_us.abs_diff(a.start_us) <= 1_000 && g.slot == a.slot && g.label.as_deref().unwrap_or("") == a.label.as_deref().unwrap_or(""),
+                        (Some(a), Some(g)) => {
+                            g.start_us.abs_diff(a.start_us) <= 1_000
+                                && g.slot == a.slot
+                                && g.label.as_deref().unwrap_or("")
+                                    == a.label.as_deref().unwrap_or("")
+                        }
                         _ => false,
                     };
                     if !ok {
-                        return Err(TxnError::Verify(format!("{} on {track_native_id} did not read back as written", c.key)));
+                        return Err(TxnError::Verify(format!(
+                            "{} on {track_native_id} did not read back as written",
+                            c.key
+                        )));
                     }
                 }
             }
-            Action::SetPlaylistEntries { playlist_native_id, desired, .. } => {
-                let p = snap.playlists.get(playlist_native_id).ok_or_else(|| TxnError::Verify("playlist vanished".into()))?;
+            Action::SetPlaylistEntries {
+                playlist_native_id,
+                desired,
+                ..
+            } => {
+                let p = snap
+                    .playlists
+                    .get(playlist_native_id)
+                    .ok_or_else(|| TxnError::Verify("playlist vanished".into()))?;
                 let got: Vec<&String> = p.entries.iter().map(|e| &e.track_native_id).collect();
                 if got != desired.iter().collect::<Vec<_>>() || p.read_only_reason.is_some() {
-                    return Err(TxnError::Verify(format!("entries of {playlist_native_id} did not read back as written")));
+                    return Err(TxnError::Verify(format!(
+                        "entries of {playlist_native_id} did not read back as written"
+                    )));
                 }
             }
-            Action::RenamePlaylist { playlist_native_id, desired, .. } => {
+            Action::RenamePlaylist {
+                playlist_native_id,
+                desired,
+                ..
+            } => {
                 if snap.playlists.get(playlist_native_id).map(|p| &p.name) != Some(desired) {
                     return Err(TxnError::Verify("rename did not read back".into()));
                 }
             }
-            Action::MovePlaylist { playlist_native_id, desired_parent, .. } => {
-                if snap.playlists.get(playlist_native_id).map(|p| &p.parent_native_id) != Some(desired_parent) {
+            Action::MovePlaylist {
+                playlist_native_id,
+                desired_parent,
+                ..
+            } => {
+                if snap
+                    .playlists
+                    .get(playlist_native_id)
+                    .map(|p| &p.parent_native_id)
+                    != Some(desired_parent)
+                {
                     return Err(TxnError::Verify("move did not read back".into()));
                 }
             }
-            Action::CreatePlaylist { canonical, name, entries, .. } => {
-                let id = created.get(canonical).ok_or_else(|| TxnError::Verify("created playlist not recorded".into()))?;
-                let p = snap.playlists.get(id).ok_or_else(|| TxnError::Verify("created playlist missing".into()))?;
+            Action::CreatePlaylist {
+                canonical,
+                name,
+                entries,
+                ..
+            } => {
+                let id = created
+                    .get(canonical)
+                    .ok_or_else(|| TxnError::Verify("created playlist not recorded".into()))?;
+                let p = snap
+                    .playlists
+                    .get(id)
+                    .ok_or_else(|| TxnError::Verify("created playlist missing".into()))?;
                 let got: Vec<&String> = p.entries.iter().map(|e| &e.track_native_id).collect();
                 if &p.name != name || got != entries.iter().collect::<Vec<_>>() {
-                    return Err(TxnError::Verify("created playlist did not read back".into()));
+                    return Err(TxnError::Verify(
+                        "created playlist did not read back".into(),
+                    ));
                 }
             }
-            Action::DeletePlaylist { playlist_native_id, .. } => {
+            Action::DeletePlaylist {
+                playlist_native_id, ..
+            } => {
                 if snap.playlists.contains_key(playlist_native_id) {
                     return Err(TxnError::Verify("deleted playlist still present".into()));
                 }

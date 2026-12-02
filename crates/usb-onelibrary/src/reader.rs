@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use twolibrary_platform::sqlite::{private_snapshot, schema_fingerprint, table_columns, CopiedFile, DbError, Passphrase};
+use twolibrary_platform::sqlite::{
+    private_snapshot, schema_fingerprint, table_columns, CopiedFile, DbError, Passphrase,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
@@ -108,7 +110,16 @@ impl OneLibrary {
             k: &'a BTreeMap<u32, String>,
             i: &'a BTreeMap<u32, String>,
         }
-        let v = V { t: &self.tracks, p: &self.playlists, a: &self.artists, al: &self.albums, g: &self.genres, l: &self.labels, k: &self.keys, i: &self.images };
+        let v = V {
+            t: &self.tracks,
+            p: &self.playlists,
+            a: &self.artists,
+            al: &self.albums,
+            g: &self.genres,
+            l: &self.labels,
+            k: &self.keys,
+            i: &self.images,
+        };
         hex::encode(Sha256::digest(serde_json::to_vec(&v).unwrap()))
     }
 
@@ -138,7 +149,9 @@ pub fn locate(stick_root: &Path) -> Option<(String, PathBuf)> {
 }
 
 fn u(r: &Row, i: usize) -> rusqlite::Result<u32> {
-    Ok(r.get::<_, Option<i64>>(i)?.unwrap_or(0).clamp(0, u32::MAX as i64) as u32)
+    Ok(r.get::<_, Option<i64>>(i)?
+        .unwrap_or(0)
+        .clamp(0, u32::MAX as i64) as u32)
 }
 fn s(r: &Row, i: usize) -> rusqlite::Result<String> {
     // Some exporters store numbers in varchar columns and vice versa.
@@ -152,11 +165,14 @@ fn s(r: &Row, i: usize) -> rusqlite::Result<String> {
 }
 
 fn names(conn: &Connection, sql: &str) -> rusqlite::Result<BTreeMap<u32, String>> {
-    conn.prepare(sql)?.query_map([], |r| Ok((u(r, 0)?, s(r, 1)?)))?.collect()
+    conn.prepare(sql)?
+        .query_map([], |r| Ok((u(r, 0)?, s(r, 1)?)))?
+        .collect()
 }
 
 pub fn read(stick_root: &Path, key: &Passphrase) -> Result<OneLibrary, ReadError> {
-    let (root_dir, db_path) = locate(stick_root).ok_or_else(|| ReadError::NotFound(stick_root.to_path_buf()))?;
+    let (root_dir, db_path) =
+        locate(stick_root).ok_or_else(|| ReadError::NotFound(stick_root.to_path_buf()))?;
     let snap = private_snapshot(&db_path, Some(key))?;
     let mut lib = read_conn(&snap.conn)?;
     lib.root_dir = root_dir;
@@ -170,7 +186,10 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
         let have: BTreeSet<String> = table_columns(conn, table)?.into_iter().collect();
         for c in *cols {
             if !have.contains(*c) {
-                return Err(ReadError::Schema { table: table.to_string(), column: c.to_string() });
+                return Err(ReadError::Schema {
+                    table: table.to_string(),
+                    column: c.to_string(),
+                });
             }
         }
     }
@@ -194,11 +213,17 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
         colors: names(conn, "SELECT color_id, name FROM color")?,
         images: names(conn, "SELECT image_id, path FROM image")?,
         playlists: BTreeMap::new(),
-        cue_rows: conn.query_row("SELECT count(*) FROM cue", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as u64,
+        cue_rows: conn
+            .query_row("SELECT count(*) FROM cue", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as u64,
         warnings: vec![],
     };
     if let Some((d, v)) = conn
-        .query_row("SELECT deviceName, dbVersion FROM property LIMIT 1", [], |r| Ok((s(r, 0)?, s(r, 1)?)))
+        .query_row(
+            "SELECT deviceName, dbVersion FROM property LIMIT 1",
+            [],
+            |r| Ok((s(r, 0)?, s(r, 1)?)),
+        )
         .optional()?
     {
         lib.device_name = Some(d).filter(|x| !x.is_empty());
@@ -253,7 +278,9 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
     drop(st);
 
     let mut pls: BTreeMap<u32, OlPlaylist> = conn
-        .prepare("SELECT playlist_id, playlist_id_parent, sequenceNo, name, attribute FROM playlist")?
+        .prepare(
+            "SELECT playlist_id, playlist_id_parent, sequenceNo, name, attribute FROM playlist",
+        )?
         .query_map([], |r| {
             Ok(OlPlaylist {
                 id: u(r, 0)?,
@@ -268,7 +295,8 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
         .map(|r| r.map(|p| (p.id, p)))
         .collect::<rusqlite::Result<_>>()?;
     let mut entries: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
-    let mut st = conn.prepare("SELECT playlist_id, content_id, sequenceNo FROM playlist_content")?;
+    let mut st =
+        conn.prepare("SELECT playlist_id, content_id, sequenceNo FROM playlist_content")?;
     for row in st.query_map([], |r| Ok((u(r, 0)?, u(r, 1)?, u(r, 2)?)))? {
         let (p, c, n) = row?;
         entries.entry(p).or_default().push((n, c));
@@ -281,7 +309,10 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
         e.sort_by_key(|(n, _)| *n);
         let seqs: BTreeSet<u32> = e.iter().map(|(n, _)| *n).collect();
         if seqs.len() != e.len() {
-            warnings.push(format!("playlist {:?} has repeated sequence numbers; order follows the stored order", p.name));
+            warnings.push(format!(
+                "playlist {:?} has repeated sequence numbers; order follows the stored order",
+                p.name
+            ));
         }
         p.entries = e.into_iter().map(|(_, c)| c).collect();
         // `attribute` is 1 for folders in rekordbox-written exports (and in
@@ -291,25 +322,46 @@ pub fn read_conn(conn: &Connection) -> Result<OneLibrary, ReadError> {
             0 => false,
             other => {
                 let folder = parents.contains(&p.id) && p.entries.is_empty();
-                warnings.push(format!("playlist {:?} has undocumented attribute {other}; treated as {}", p.name, if folder { "folder" } else { "playlist" }));
+                warnings.push(format!(
+                    "playlist {:?} has undocumented attribute {other}; treated as {}",
+                    p.name,
+                    if folder { "folder" } else { "playlist" }
+                ));
                 folder
             }
         };
         if p.is_folder && !p.entries.is_empty() {
-            warnings.push(format!("folder {:?} also lists {} tracks; they are ignored", p.name, p.entries.len()));
+            warnings.push(format!(
+                "folder {:?} also lists {} tracks; they are ignored",
+                p.name,
+                p.entries.len()
+            ));
             p.entries.clear();
         }
     }
     if !entries.is_empty() {
-        warnings.push(format!("{} playlist entry groups refer to missing playlists", entries.len()));
+        warnings.push(format!(
+            "{} playlist entry groups refer to missing playlists",
+            entries.len()
+        ));
     }
     for p in pls.values() {
         if p.parent != 0 && !pls.contains_key(&p.parent) {
-            warnings.push(format!("playlist {:?} refers to missing parent {}", p.name, p.parent));
+            warnings.push(format!(
+                "playlist {:?} refers to missing parent {}",
+                p.name, p.parent
+            ));
         }
-        let missing = p.entries.iter().filter(|c| !lib.tracks.contains_key(c)).count();
+        let missing = p
+            .entries
+            .iter()
+            .filter(|c| !lib.tracks.contains_key(c))
+            .count();
         if missing > 0 {
-            warnings.push(format!("playlist {:?} refers to {missing} missing tracks", p.name));
+            warnings.push(format!(
+                "playlist {:?} refers to {missing} missing tracks",
+                p.name
+            ));
         }
     }
     lib.playlists = pls;

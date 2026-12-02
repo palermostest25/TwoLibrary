@@ -56,7 +56,8 @@ fn s(x: &impl std::fmt::Display) -> String {
 
 pub fn read_pdb(bytes: &[u8]) -> Result<PdbReadback, VerifyError> {
     let e = |x: rekordcrate::Error| VerifyError::Parse(x.to_string());
-    let mut db = Database::open_non_persistent(Cursor::new(bytes.to_vec()), DatabaseType::Plain).map_err(e)?;
+    let mut db = Database::open_non_persistent(Cursor::new(bytes.to_vec()), DatabaseType::Plain)
+        .map_err(e)?;
     let mut out = PdbReadback::default();
     db.iter_rows::<Track>()
         .map_err(e)?
@@ -103,21 +104,34 @@ pub fn read_pdb(bytes: &[u8]) -> Result<PdbReadback, VerifyError> {
     db.iter_rows::<PlaylistEntry>()
         .map_err(e)?
         .for_each(|p| {
-            if entries.entry(p.playlist_id.0).or_default().insert(p.entry_index, p.track_id.0).is_some() {
+            if entries
+                .entry(p.playlist_id.0)
+                .or_default()
+                .insert(p.entry_index, p.track_id.0)
+                .is_some()
+            {
                 dup_index.push(p.playlist_id.0);
             }
             Ok(())
         })
         .map_err(e)?;
     if let Some(pid) = dup_index.first() {
-        return Err(VerifyError::Parse(format!("playlist {pid} has two entries with the same index")));
+        return Err(VerifyError::Parse(format!(
+            "playlist {pid} has two entries with the same index"
+        )));
     }
     for mut n in nodes {
-        n.entries = entries.remove(&n.id).map(|m| m.into_values().collect()).unwrap_or_default();
+        n.entries = entries
+            .remove(&n.id)
+            .map(|m| m.into_values().collect())
+            .unwrap_or_default();
         out.playlists.insert(n.id, n);
     }
     if !entries.is_empty() {
-        return Err(VerifyError::Parse(format!("{} playlist entry groups refer to no playlist", entries.len())));
+        return Err(VerifyError::Parse(format!(
+            "{} playlist entry groups refer to no playlist",
+            entries.len()
+        )));
     }
     Ok(out)
 }
@@ -126,17 +140,27 @@ pub fn read_pdb(bytes: &[u8]) -> Result<PdbReadback, VerifyError> {
 pub fn compare(model: &Export, rb: &PdbReadback) -> Vec<String> {
     let mut issues = Vec::new();
     if model.tracks.len() != rb.tracks.len() {
-        issues.push(format!("track count: wrote {}, read {}", model.tracks.len(), rb.tracks.len()));
+        issues.push(format!(
+            "track count: wrote {}, read {}",
+            model.tracks.len(),
+            rb.tracks.len()
+        ));
     }
     for t in &model.tracks {
         match rb.tracks.get(&t.id) {
             None => issues.push(format!("track {} missing", t.id)),
             Some(r) => {
                 if r.title != t.title {
-                    issues.push(format!("track {} title {:?} != {:?}", t.id, r.title, t.title));
+                    issues.push(format!(
+                        "track {} title {:?} != {:?}",
+                        t.id, r.title, t.title
+                    ));
                 }
                 if r.file_path != t.file_path {
-                    issues.push(format!("track {} path {:?} != {:?}", t.id, r.file_path, t.file_path));
+                    issues.push(format!(
+                        "track {} path {:?} != {:?}",
+                        t.id, r.file_path, t.file_path
+                    ));
                 }
                 if r.analyze_path != t.analyze_path {
                     issues.push(format!("track {} analysis path differs", t.id));
@@ -145,14 +169,21 @@ pub fn compare(model: &Export, rb: &PdbReadback) -> Vec<String> {
                     issues.push(format!("track {} tempo/duration differ", t.id));
                 }
                 if r.artist_id != 0 && !rb.artists.contains_key(&r.artist_id) {
-                    issues.push(format!("track {} refers to missing artist {}", t.id, r.artist_id));
+                    issues.push(format!(
+                        "track {} refers to missing artist {}",
+                        t.id, r.artist_id
+                    ));
                 }
             }
         }
     }
     let ids: BTreeSet<u32> = rb.playlists.keys().copied().collect();
     if model.playlists.len() != rb.playlists.len() {
-        issues.push(format!("playlist count: wrote {}, read {}", model.playlists.len(), rb.playlists.len()));
+        issues.push(format!(
+            "playlist count: wrote {}, read {}",
+            model.playlists.len(),
+            rb.playlists.len()
+        ));
     }
     for p in &model.playlists {
         match rb.playlists.get(&p.id) {
@@ -162,10 +193,18 @@ pub fn compare(model: &Export, rb: &PdbReadback) -> Vec<String> {
                     issues.push(format!("playlist {} header differs", p.id));
                 }
                 if r.entries != p.track_ids {
-                    issues.push(format!("playlist {:?} entries differ ({} vs {})", p.name, r.entries.len(), p.track_ids.len()));
+                    issues.push(format!(
+                        "playlist {:?} entries differ ({} vs {})",
+                        p.name,
+                        r.entries.len(),
+                        p.track_ids.len()
+                    ));
                 }
                 if r.parent != 0 && !ids.contains(&r.parent) {
-                    issues.push(format!("playlist {} has a missing parent {}", p.id, r.parent));
+                    issues.push(format!(
+                        "playlist {} has a missing parent {}",
+                        p.id, r.parent
+                    ));
                 }
                 for tid in &r.entries {
                     if !rb.tracks.contains_key(tid) {
@@ -195,7 +234,11 @@ mod tests {
     use crate::pdb::{write, ExportPlaylist};
 
     pub fn model(n: u32) -> Export {
-        let mut e = Export { device_name: "TEST".into(), export_date: "2026-12-02".into(), ..Default::default() };
+        let mut e = Export {
+            device_name: "TEST".into(),
+            export_date: "2026-12-02".into(),
+            ..Default::default()
+        };
         e.artists.push((1, "Tone Generator".into()));
         for i in 1..=n {
             e.tracks.push(TrackRow {
@@ -213,14 +256,23 @@ mod tests {
                 ..Default::default()
             });
         }
-        e.playlists.push(ExportPlaylist { id: 1, parent: 0, sort_order: 0, is_folder: true, name: "Sets".into(), track_ids: vec![] });
+        e.playlists.push(ExportPlaylist {
+            id: 1,
+            parent: 0,
+            sort_order: 0,
+            is_folder: true,
+            name: "Sets".into(),
+            track_ids: vec![],
+        });
         e.playlists.push(ExportPlaylist {
             id: 2,
             parent: 1,
             sort_order: 0,
             is_folder: false,
             name: "Friday".into(),
-            track_ids: (1..=n).chain(if n > 0 { vec![1, 1] } else { vec![] }).collect(),
+            track_ids: (1..=n)
+                .chain(if n > 0 { vec![1, 1] } else { vec![] })
+                .collect(),
         });
         e
     }
@@ -232,7 +284,11 @@ mod tests {
             let bytes = write(&m).unwrap();
             assert_eq!(bytes.len() % 4096, 0);
             let rb = verify(&m, &bytes).unwrap_or_else(|e| panic!("n={n}: {e:?}"));
-            assert_eq!(rb.playlists[&2].entries.len(), if n > 0 { n as usize + 2 } else { 0 }, "duplicates survive");
+            assert_eq!(
+                rb.playlists[&2].entries.len(),
+                if n > 0 { n as usize + 2 } else { 0 },
+                "duplicates survive"
+            );
         }
     }
 

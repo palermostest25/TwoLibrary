@@ -74,7 +74,12 @@ impl std::fmt::Display for CueSlotKey {
         match self {
             CueSlotKey::Hot(s) => write!(f, "hot cue {}", slot_letter(*s)),
             CueSlotKey::Memory { start_ms, is_loop } => {
-                write!(f, "memory {} at {}", if *is_loop { "loop" } else { "cue" }, format_ms(*start_ms))
+                write!(
+                    f,
+                    "memory {} at {}",
+                    if *is_loop { "loop" } else { "cue" },
+                    format_ms(*start_ms)
+                )
             }
         }
     }
@@ -91,7 +96,13 @@ pub fn slot_letter(slot: u8) -> char {
 pub fn format_ms(ms: i64) -> String {
     let neg = ms < 0;
     let ms = ms.abs();
-    format!("{}{}:{:02}.{:03}", if neg { "-" } else { "" }, ms / 60_000, (ms / 1000) % 60, ms % 1000)
+    format!(
+        "{}{}:{:02}.{:03}",
+        if neg { "-" } else { "" },
+        ms / 60_000,
+        (ms / 1000) % 60,
+        ms % 1000
+    )
 }
 
 impl Cue {
@@ -118,7 +129,10 @@ impl Cue {
                 _ => false,
             }
             && norm_label(&self.label) == norm_label(&other.label)
-            && match (self.color.as_ref().and_then(|c| c.rgb), other.color.as_ref().and_then(|c| c.rgb)) {
+            && match (
+                self.color.as_ref().and_then(|c| c.rgb),
+                other.color.as_ref().and_then(|c| c.rgb),
+            ) {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
             }

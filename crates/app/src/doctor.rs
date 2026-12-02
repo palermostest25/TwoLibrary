@@ -43,7 +43,13 @@ pub struct DoctorReport {
     pub notes: Vec<String>,
 }
 
-fn probe_lib(path: &Path, selected: bool, rb_key: Option<&twolibrary_platform::sqlite::Passphrase>, rekordbox: bool, reg: &CompatRegistry) -> LibraryProbe {
+fn probe_lib(
+    path: &Path,
+    selected: bool,
+    rb_key: Option<&twolibrary_platform::sqlite::Passphrase>,
+    rekordbox: bool,
+    reg: &CompatRegistry,
+) -> LibraryProbe {
     let meta = std::fs::metadata(path).ok();
     let mut p = LibraryProbe {
         path: path.to_path_buf(),
@@ -59,14 +65,20 @@ fn probe_lib(path: &Path, selected: bool, rb_key: Option<&twolibrary_platform::s
     if !p.exists {
         return p;
     }
-    p.encrypted = twolibrary_platform::sqlite::is_plain_sqlite(path).ok().map(|plain| !plain);
+    p.encrypted = twolibrary_platform::sqlite::is_plain_sqlite(path)
+        .ok()
+        .map(|plain| !plain);
     let res = if rekordbox {
         match twolibrary_rekordbox::key_for(path, rb_key) {
-            Ok(k) => twolibrary_rekordbox::read_library(path, k.as_ref()).map_err(|e| e.to_string()),
+            Ok(k) => {
+                twolibrary_rekordbox::read_library(path, k.as_ref()).map_err(|e| e.to_string())
+            }
             Err(e) => Err(e),
         }
     } else {
-        twolibrary_djay::read_library(path).map(|r| r.snapshot).map_err(|e| e.to_string())
+        twolibrary_djay::read_library(path)
+            .map(|r| r.snapshot)
+            .map_err(|e| e.to_string())
     };
     match res {
         Ok(s) => {
@@ -106,10 +118,17 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
         notes.push("No rekordbox passphrase configured: encrypted master.db files cannot be read (set TWOLIBRARY_REKORDBOX_KEY or run `twolibrary keys set rekordbox`).".into());
     }
     let journals: Vec<String> = std::fs::read_dir(paths.journal_dir())
-        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".json")).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.ends_with(".json"))
+                .collect()
+        })
         .unwrap_or_default();
     if !journals.is_empty() {
-        notes.push("An unfinished write journal exists; run `twolibrary recover` before syncing.".into());
+        notes.push(
+            "An unfinished write journal exists; run `twolibrary recover` before syncing.".into(),
+        );
     }
     DoctorReport {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -117,13 +136,29 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
         data_dir: paths.data.clone(),
         rekordbox: AppProbe {
             installs: twolibrary_platform::apps::find_rekordbox(),
-            running: probe.is_running(DjApp::Rekordbox).map_err(|e| e.to_string()),
-            libraries: rb_paths.iter().map(|p| probe_lib(p, Some(p) == config.rekordbox_db.as_ref(), rb_key.as_ref(), true, &reg)).collect(),
+            running: probe
+                .is_running(DjApp::Rekordbox)
+                .map_err(|e| e.to_string()),
+            libraries: rb_paths
+                .iter()
+                .map(|p| {
+                    probe_lib(
+                        p,
+                        Some(p) == config.rekordbox_db.as_ref(),
+                        rb_key.as_ref(),
+                        true,
+                        &reg,
+                    )
+                })
+                .collect(),
         },
         djay: AppProbe {
             installs: twolibrary_platform::apps::find_djay(),
             running: probe.is_running(DjApp::Djay).map_err(|e| e.to_string()),
-            libraries: dj_paths.iter().map(|p| probe_lib(p, Some(p) == config.djay_db.as_ref(), None, false, &reg)).collect(),
+            libraries: dj_paths
+                .iter()
+                .map(|p| probe_lib(p, Some(p) == config.djay_db.as_ref(), None, false, &reg))
+                .collect(),
         },
         registry_entries: reg.entries.len(),
         rekordbox_key: rb_key.is_some(),

@@ -55,7 +55,7 @@ dirs = "7"
 fs4 = "1.1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 notify = "9"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 rekordcrate = { git = "https://github.com/Holzhaus/rekordcrate", rev = "82a6077bda95b072186aa551af27e2135217a30d", default-features = false }
 binrw = "0.15"
 

@@ -1,7 +1,9 @@
 //! Planning a OneLibrary -> legacy conversion. Planning reads the stick and
 //! writes nothing.
 
-use crate::convert::{build, ConvertOptions, PlaylistReport, ReusedFiles, SkippedTrack, TrackReport};
+use crate::convert::{
+    build, ConvertOptions, PlaylistReport, ReusedFiles, SkippedTrack, TrackReport,
+};
 use crate::stick::{file_state, read_manifest, FileState, Manifest, Stick};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -135,11 +137,19 @@ pub enum PlanError {
 
 fn today() -> String {
     let now = time::OffsetDateTime::now_utc();
-    format!("{:04}-{:02}-{:02}", now.year(), now.month() as u8, now.day())
+    format!(
+        "{:04}-{:02}-{:02}",
+        now.year(),
+        now.month() as u8,
+        now.day()
+    )
 }
 
 pub(crate) fn state_of(bytes: &[u8]) -> FileState {
-    FileState { size: bytes.len() as u64, sha256: hex::encode(Sha256::digest(bytes)) }
+    FileState {
+        size: bytes.len() as u64,
+        sha256: hex::encode(Sha256::digest(bytes)),
+    }
 }
 
 /// The generated files for a plan. Generation is deterministic for given
@@ -155,11 +165,20 @@ pub(crate) struct Prepared {
     pub generated: Generated,
 }
 
-pub fn plan_onelibrary_to_legacy(root: &Path, key: &Passphrase, opts: &PlanOptions) -> Result<UsbPlan, PlanError> {
+pub fn plan_onelibrary_to_legacy(
+    root: &Path,
+    key: &Passphrase,
+    opts: &PlanOptions,
+) -> Result<UsbPlan, PlanError> {
     Ok(prepare(root, key, opts, None)?.plan)
 }
 
-pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: Option<&str>) -> Result<Prepared, PlanError> {
+pub(crate) fn prepare(
+    root: &Path,
+    key: &Passphrase,
+    opts: &PlanOptions,
+    date: Option<&str>,
+) -> Result<Prepared, PlanError> {
     let stick = Stick::detect(root).ok_or_else(|| PlanError::NoLibrary(root.to_path_buf()))?;
     if stick.journal().exists() {
         return Err(PlanError::JournalPresent);
@@ -184,27 +203,50 @@ pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: O
     let manifest = read_manifest(&stick);
     let kind = match (&pdb_state, &manifest) {
         (None, _) => ExistingKind::Absent,
-        (Some(s), Some(m)) if *s == m.export_pdb && (m.export_ext_pdb.is_none() || ext_state == m.export_ext_pdb) => ExistingKind::Ours,
+        (Some(s), Some(m))
+            if *s == m.export_pdb
+                && (m.export_ext_pdb.is_none() || ext_state == m.export_ext_pdb) =>
+        {
+            ExistingKind::Ours
+        }
         (Some(_), Some(_)) => ExistingKind::OursModified,
         (Some(_), None) => ExistingKind::Foreign,
     };
-    let old_pdb = if pdb_state.is_some() { Some(std::fs::read(stick.export_pdb())?) } else { None };
-    let (old_tracks, old_playlists) = match old_pdb.as_deref().map(twolibrary_usb_device::verify::read_pdb) {
+    let old_pdb = if pdb_state.is_some() {
+        Some(std::fs::read(stick.export_pdb())?)
+    } else {
+        None
+    };
+    let (old_tracks, old_playlists) = match old_pdb
+        .as_deref()
+        .map(twolibrary_usb_device::verify::read_pdb)
+    {
         Some(Ok(rb)) => (Some(rb.tracks.len()), Some(rb.playlists.len())),
         Some(Err(e)) => {
-            warnings.push(format!("existing export.pdb is not readable ({e}); it can only be replaced"));
+            warnings.push(format!(
+                "existing export.pdb is not readable ({e}); it can only be replaced"
+            ));
             (None, None)
         }
         None => (None, None),
     };
-    let existing = ExistingState { kind, export_pdb: pdb_state.clone(), export_ext_pdb: ext_state.clone(), manifest: manifest.clone(), playlists: old_playlists, tracks: old_tracks };
+    let existing = ExistingState {
+        kind,
+        export_pdb: pdb_state.clone(),
+        export_ext_pdb: ext_state.clone(),
+        manifest: manifest.clone(),
+        playlists: old_playlists,
+        tracks: old_tracks,
+    };
 
     // Keep the previous export date when nothing changed, so that an
     // unchanged source regenerates byte-identical output (a no-op).
     let date = date.map(String::from).unwrap_or_else(|| {
         manifest
             .as_ref()
-            .filter(|m| kind == ExistingKind::Ours && m.source_logical_digest == ol.logical_digest())
+            .filter(|m| {
+                kind == ExistingKind::Ours && m.source_logical_digest == ol.logical_digest()
+            })
             .map(|m| m.created_at.chars().take(10).collect())
             .unwrap_or_else(today)
     });
@@ -219,7 +261,10 @@ pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: O
         if let Some((prefs, unreadable)) = pdbread::preferences(old) {
             export.preferences = prefs;
             if !unreadable.is_empty() {
-                warnings.push(format!("player settings kept at defaults: {}", unreadable.join(", ")));
+                warnings.push(format!(
+                    "player settings kept at defaults: {}",
+                    unreadable.join(", ")
+                ));
             }
         }
         if let Some(h) = pdbread::PlayerHistory::read(old) {
@@ -229,24 +274,43 @@ pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: O
                 warnings.push(format!("{dropped} recorded plays refer to tracks no longer on the stick and are not carried over"));
             }
         }
-        if opts.existing == ExistingPolicy::Merge && matches!(kind, ExistingKind::Foreign | ExistingKind::OursModified) {
+        if opts.existing == ExistingPolicy::Merge
+            && matches!(kind, ExistingKind::Foreign | ExistingKind::OursModified)
+        {
             merged = merge_playlists(old, &mut export, &mut warnings);
         }
     }
 
-    let pdb = twolibrary_usb_device::pdb::write(&export).map_err(|e| PlanError::RowTooLarge(e.to_string()))?;
+    let pdb = twolibrary_usb_device::pdb::write(&export)
+        .map_err(|e| PlanError::RowTooLarge(e.to_string()))?;
     // exportExt.pdb: write when absent or ours; leave a foreign one alone
     // unless replacing.
     let write_ext_file = match kind {
-        ExistingKind::Absent | ExistingKind::Ours => ext_state.is_none() || manifest.as_ref().is_some_and(|m| m.export_ext_pdb.is_some()),
-        _ => matches!(opts.existing, ExistingPolicy::Replace | ExistingPolicy::Merge) || ext_state.is_none(),
+        ExistingKind::Absent | ExistingKind::Ours => {
+            ext_state.is_none()
+                || manifest
+                    .as_ref()
+                    .is_some_and(|m| m.export_ext_pdb.is_some())
+        }
+        _ => {
+            matches!(
+                opts.existing,
+                ExistingPolicy::Replace | ExistingPolicy::Merge
+            ) || ext_state.is_none()
+        }
     };
-    let ext = if write_ext_file { Some(write_ext(&export).map_err(|e| PlanError::RowTooLarge(e.to_string()))?) } else { None };
+    let ext = if write_ext_file {
+        Some(write_ext(&export).map_err(|e| PlanError::RowTooLarge(e.to_string()))?)
+    } else {
+        None
+    };
 
     let out_pdb = state_of(&pdb);
     let out_ext = ext.as_deref().map(state_of);
     let up_to_date = kind == ExistingKind::Ours
-        && manifest.as_ref().is_some_and(|m| m.source_logical_digest == ol.logical_digest())
+        && manifest
+            .as_ref()
+            .is_some_and(|m| m.source_logical_digest == ol.logical_digest())
         && pdb_state.as_ref() == Some(&out_pdb)
         && (out_ext.is_none() || ext_state == out_ext);
     let action = if up_to_date {
@@ -271,13 +335,22 @@ pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: O
             ),
         });
     }
-    let bytes_to_write = if action == PlanAction::Write { out_pdb.size + out_ext.as_ref().map(|e| e.size).unwrap_or(0) } else { 0 };
+    let bytes_to_write = if action == PlanAction::Write {
+        out_pdb.size + out_ext.as_ref().map(|e| e.size).unwrap_or(0)
+    } else {
+        0
+    };
     if action == PlanAction::Write {
         if let Some(avail) = vol.available_bytes {
             // staging + backup of the old files + manifest
-            let need = bytes_to_write * 2 + pdb_state.as_ref().map(|s| s.size).unwrap_or(0) + ext_state.as_ref().map(|s| s.size).unwrap_or(0) + 64 * 1024;
+            let need = bytes_to_write * 2
+                + pdb_state.as_ref().map(|s| s.size).unwrap_or(0)
+                + ext_state.as_ref().map(|s| s.size).unwrap_or(0)
+                + 64 * 1024;
             if avail < need {
-                warnings.push(format!("only {avail} bytes free; {need} needed for staging and backups"));
+                warnings.push(format!(
+                    "only {avail} bytes free; {need} needed for staging and backups"
+                ));
             }
         }
     }
@@ -313,34 +386,86 @@ pub(crate) fn prepare(root: &Path, key: &Passphrase, opts: &PlanOptions, date: O
         warnings,
     };
     let mut h = Sha256::new();
-    h.update(serde_json::to_vec(&(&plan.source_file_digest, &plan.output_export_pdb, &plan.output_export_ext_pdb, &plan.existing, &plan.action, &plan.volume_identity, &plan.created_at)).unwrap());
+    h.update(
+        serde_json::to_vec(&(
+            &plan.source_file_digest,
+            &plan.output_export_pdb,
+            &plan.output_export_ext_pdb,
+            &plan.existing,
+            &plan.action,
+            &plan.volume_identity,
+            &plan.created_at,
+        ))
+        .unwrap(),
+    );
     plan.plan_id = hex::encode(h.finalize())[..16].to_string();
-    Ok(Prepared { plan, generated: Generated { export, pdb, ext } })
+    Ok(Prepared {
+        plan,
+        generated: Generated { export, pdb, ext },
+    })
 }
 
 /// Carry playlists of an existing legacy library into the new model when all
 /// their tracks exist there (by path) and no playlist of the same name exists
 /// at the top level. Returns the names carried.
 fn merge_playlists(old: &[u8], export: &mut Export, warnings: &mut Vec<String>) -> Vec<String> {
-    let Ok(rb) = twolibrary_usb_device::verify::read_pdb(old) else { return vec![] };
-    let by_path: std::collections::HashMap<&str, u32> = export.tracks.iter().map(|t| (t.file_path.as_str(), t.id)).collect();
-    let existing_names: std::collections::HashSet<String> = export.playlists.iter().filter(|p| p.parent == 0).map(|p| p.name.clone()).collect();
+    let Ok(rb) = twolibrary_usb_device::verify::read_pdb(old) else {
+        return vec![];
+    };
+    let by_path: std::collections::HashMap<&str, u32> = export
+        .tracks
+        .iter()
+        .map(|t| (t.file_path.as_str(), t.id))
+        .collect();
+    let existing_names: std::collections::HashSet<String> = export
+        .playlists
+        .iter()
+        .filter(|p| p.parent == 0)
+        .map(|p| p.name.clone())
+        .collect();
     let mut next_id = export.playlists.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-    let mut next_sort = export.playlists.iter().filter(|p| p.parent == 0).map(|p| p.sort_order).max().unwrap_or(0) + 1;
+    let mut next_sort = export
+        .playlists
+        .iter()
+        .filter(|p| p.parent == 0)
+        .map(|p| p.sort_order)
+        .max()
+        .unwrap_or(0)
+        + 1;
     let mut carried = Vec::new();
     for p in rb.playlists.values().filter(|p| !p.is_folder) {
         if existing_names.contains(&p.name) {
             continue;
         }
-        let ids: Option<Vec<u32>> = p.entries.iter().map(|t| rb.tracks.get(t).and_then(|tr| by_path.get(tr.file_path.as_str()).copied())).collect();
+        let ids: Option<Vec<u32>> = p
+            .entries
+            .iter()
+            .map(|t| {
+                rb.tracks
+                    .get(t)
+                    .and_then(|tr| by_path.get(tr.file_path.as_str()).copied())
+            })
+            .collect();
         match ids {
             Some(ids) => {
-                export.playlists.push(twolibrary_usb_device::pdb::ExportPlaylist { id: next_id, parent: 0, sort_order: next_sort, is_folder: false, name: p.name.clone(), track_ids: ids });
+                export
+                    .playlists
+                    .push(twolibrary_usb_device::pdb::ExportPlaylist {
+                        id: next_id,
+                        parent: 0,
+                        sort_order: next_sort,
+                        is_folder: false,
+                        name: p.name.clone(),
+                        track_ids: ids,
+                    });
                 next_id += 1;
                 next_sort += 1;
                 carried.push(p.name.clone());
             }
-            None => warnings.push(format!("existing playlist {:?} refers to tracks not in the new library; not carried over", p.name)),
+            None => warnings.push(format!(
+                "existing playlist {:?} refers to tracks not in the new library; not carried over",
+                p.name
+            )),
         }
     }
     carried

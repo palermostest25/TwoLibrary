@@ -58,7 +58,13 @@ pub fn status(sess: &mut Session) -> Status {
         at: twolibrary_state::now(),
     };
     if sess.config.performance_lock {
-        return base(SyncState::Locked, "Performance Lock is on".into(), None, 0, 0);
+        return base(
+            SyncState::Locked,
+            "Performance Lock is on".into(),
+            None,
+            0,
+            0,
+        );
     }
     let opts = sess.config.sync_options();
     match plan(sess, opts) {
@@ -66,12 +72,21 @@ pub fn status(sess: &mut Session) -> Status {
         Ok((p, _)) => {
             let pending = p.ops.len() + p.blocked.len() + p.held.len();
             let (state, msg) = if !p.conflicts.is_empty() {
-                (SyncState::Conflict, format!("{} conflicts need a decision", p.conflicts.len()))
+                (
+                    SyncState::Conflict,
+                    format!("{} conflicts need a decision", p.conflicts.len()),
+                )
             } else if pending > 0 {
                 let why = if !p.ops.is_empty() {
-                    format!("{} changes ready to write when the target app is closed", p.ops.len())
+                    format!(
+                        "{} changes ready to write when the target app is closed",
+                        p.ops.len()
+                    )
                 } else {
-                    format!("{} changes are waiting for validated write support", p.blocked.len() + p.held.len())
+                    format!(
+                        "{} changes are waiting for validated write support",
+                        p.blocked.len() + p.held.len()
+                    )
                 };
                 (SyncState::Pending, why)
             } else {
@@ -92,7 +107,12 @@ pub struct SwitchReport {
 }
 
 /// Wait for the other app to quit, sync, then open `to`.
-pub fn switch_to(sess: &mut Session, to: Side, timeout: Duration, launch: bool) -> Result<SwitchReport> {
+pub fn switch_to(
+    sess: &mut Session,
+    to: Side,
+    timeout: Duration,
+    launch: bool,
+) -> Result<SwitchReport> {
     let from = to.other();
     let start = Instant::now();
     let mut notes = Vec::new();
@@ -100,23 +120,42 @@ pub fn switch_to(sess: &mut Session, to: Side, timeout: Duration, launch: bool) 
         match sess.probe.is_running(dj_app(from)) {
             Ok(false) => break,
             Ok(true) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(500)),
-            Ok(true) => return Err(AppError::Blocked(format!("{} is still open; quit it to switch (TwoLibrary never closes a running app)", from.display_name()))),
-            Err(e) => return Err(AppError::Blocked(format!("cannot tell whether {} is running: {e}", from.display_name()))),
+            Ok(true) => {
+                return Err(AppError::Blocked(format!(
+                    "{} is still open; quit it to switch (TwoLibrary never closes a running app)",
+                    from.display_name()
+                )))
+            }
+            Err(e) => {
+                return Err(AppError::Blocked(format!(
+                    "cannot tell whether {} is running: {e}",
+                    from.display_name()
+                )))
+            }
         }
     }
     let mut synced = None;
     if sess.config.performance_lock {
         notes.push("Performance Lock is on: no sync before switching".into());
     } else if matches!(sess.probe.is_running(dj_app(to)), Ok(true)) {
-        notes.push(format!("{} is already open; its changes stay pending until it quits", to.display_name()));
+        notes.push(format!(
+            "{} is already open; its changes stay pending until it quits",
+            to.display_name()
+        ));
     } else {
         let opts = sess.config.sync_options();
         let (p, _) = plan(sess, opts)?;
         if !p.conflicts.is_empty() {
-            notes.push(format!("{} conflicts are waiting; resolve them in TwoLibrary", p.conflicts.len()));
+            notes.push(format!(
+                "{} conflicts are waiting; resolve them in TwoLibrary",
+                p.conflicts.len()
+            ));
         }
         if !p.blocked.is_empty() {
-            notes.push(format!("{} changes cannot be written to this app build yet (not validated)", p.blocked.len()));
+            notes.push(format!(
+                "{} changes cannot be written to this app build yet (not validated)",
+                p.blocked.len()
+            ));
         }
         if p.ops.is_empty() || sess.config.writes_consented {
             synced = Some(apply(sess, &p.plan_id)?);
@@ -135,10 +174,19 @@ pub fn switch_to(sess: &mut Session, to: Side, timeout: Duration, launch: bool) 
                 twolibrary_platform::process::launch(&i.path)?;
                 launched = true;
             }
-            None => notes.push(format!("{} installation not found; open it yourself", to.display_name())),
+            None => notes.push(format!(
+                "{} installation not found; open it yourself",
+                to.display_name()
+            )),
         }
     }
-    let r = SwitchReport { to: to.as_str().into(), waited_ms: start.elapsed().as_millis(), synced, launched, notes };
+    let r = SwitchReport {
+        to: to.as_str().into(),
+        waited_ms: start.elapsed().as_millis(),
+        synced,
+        launched,
+        notes,
+    };
     sess.store.journal("switch", &r)?;
     Ok(r)
 }
@@ -146,10 +194,21 @@ pub fn switch_to(sess: &mut Session, to: Side, timeout: Duration, launch: bool) 
 /// Background agent: watches both libraries and the two processes; when an
 /// app quits and auto-sync is on, plans and applies validated changes.
 /// Returns when `stop` is set. Holds the single-instance lock.
-pub fn run_agent(sess: &mut Session, stop: &AtomicBool, poll: Duration, mut on_status: impl FnMut(&Status)) -> Result<()> {
+pub fn run_agent(
+    sess: &mut Session,
+    stop: &AtomicBool,
+    poll: Duration,
+    mut on_status: impl FnMut(&Status),
+) -> Result<()> {
     let _lock = twolibrary_platform::lock::ExclusiveLock::try_acquire(&sess.paths.agent_lock())?
         .ok_or_else(|| AppError::Blocked("another TwoLibrary agent is already running".into()))?;
-    let files: Vec<std::path::PathBuf> = [sess.config.rekordbox_db.clone(), sess.config.djay_db.clone()].into_iter().flatten().collect();
+    let files: Vec<std::path::PathBuf> = [
+        sess.config.rekordbox_db.clone(),
+        sess.config.djay_db.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let watcher = twolibrary_platform::watch::DebouncedWatcher::new(&files).ok();
     let mut was_running = [running(sess, Side::Rekordbox), running(sess, Side::Djay)];
     let mut st = status(sess);
@@ -170,11 +229,17 @@ pub fn run_agent(sess: &mut Session, stop: &AtomicBool, poll: Duration, mut on_s
             continue;
         }
         st = status(sess);
-        if quit && sess.config.auto_sync && st.state == SyncState::Pending && sess.config.writes_consented {
+        if quit
+            && sess.config.auto_sync
+            && st.state == SyncState::Pending
+            && sess.config.writes_consented
+        {
             if let Some(pid) = st.last_plan.clone() {
                 match apply(sess, &pid) {
                     Ok(r) => sess.store.journal("agent.autosync", &r)?,
-                    Err(e) => sess.store.journal("agent.autosync_failed", &e.to_string())?,
+                    Err(e) => sess
+                        .store
+                        .journal("agent.autosync_failed", &e.to_string())?,
                 }
                 st = status(sess);
             }

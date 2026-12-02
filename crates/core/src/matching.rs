@@ -61,10 +61,16 @@ pub struct MatchReport {
 
 impl MatchReport {
     pub fn by_rekordbox(&self) -> HashMap<&str, &TrackMapping> {
-        self.pairs.iter().filter_map(|m| m.rekordbox.as_deref().map(|r| (r, m))).collect()
+        self.pairs
+            .iter()
+            .filter_map(|m| m.rekordbox.as_deref().map(|r| (r, m)))
+            .collect()
     }
     pub fn by_djay(&self) -> HashMap<&str, &TrackMapping> {
-        self.pairs.iter().filter_map(|m| m.djay.as_deref().map(|r| (r, m))).collect()
+        self.pairs
+            .iter()
+            .filter_map(|m| m.djay.as_deref().map(|r| (r, m)))
+            .collect()
     }
 }
 
@@ -122,12 +128,21 @@ pub fn reconcile(
 
     // 1. Existing mappings.
     for m in existing {
-        let rb_ok = m.rekordbox.as_ref().is_some_and(|id| rb.tracks.get(id).is_some_and(|t| !t.deleted));
-        let dj_ok = m.djay.as_ref().is_some_and(|id| dj.tracks.get(id).is_some_and(|t| !t.deleted));
+        let rb_ok = m
+            .rekordbox
+            .as_ref()
+            .is_some_and(|id| rb.tracks.get(id).is_some_and(|t| !t.deleted));
+        let dj_ok = m
+            .djay
+            .as_ref()
+            .is_some_and(|id| dj.tracks.get(id).is_some_and(|t| !t.deleted));
         if rb_ok && dj_ok {
             used_rb.insert(m.rekordbox.clone().unwrap());
             used_dj.insert(m.djay.clone().unwrap());
-            report.pairs.push(TrackMapping { method: MatchMethod::ExistingMapping, ..m.clone() });
+            report.pairs.push(TrackMapping {
+                method: MatchMethod::ExistingMapping,
+                ..m.clone()
+            });
         } else if m.rekordbox.is_some() && m.djay.is_some() {
             report.dormant.push(m.clone());
             // Keep the surviving half reserved so it is not re-paired with a
@@ -143,19 +158,35 @@ pub fn reconcile(
 
     // 2. Exact path.
     let mut rb_by_path: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
-    for t in rb.tracks.values().filter(|t| eligible(t) && !used_rb.contains(&t.native_id)) {
+    for t in rb
+        .tracks
+        .values()
+        .filter(|t| eligible(t) && !used_rb.contains(&t.native_id))
+    {
         if let Some(p) = &t.local_path {
-            rb_by_path.entry(compare_key(p, default_case_rule(p))).or_default().push(t);
+            rb_by_path
+                .entry(compare_key(p, default_case_rule(p)))
+                .or_default()
+                .push(t);
         }
     }
     let mut dj_by_path: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
-    for t in dj.tracks.values().filter(|t| eligible(t) && !used_dj.contains(&t.native_id)) {
+    for t in dj
+        .tracks
+        .values()
+        .filter(|t| eligible(t) && !used_dj.contains(&t.native_id))
+    {
         if let Some(p) = &t.local_path {
-            dj_by_path.entry(compare_key(p, default_case_rule(p))).or_default().push(t);
+            dj_by_path
+                .entry(compare_key(p, default_case_rule(p)))
+                .or_default()
+                .push(t);
         }
     }
     for (key, rbs) in &rb_by_path {
-        let Some(djs) = dj_by_path.get(key) else { continue };
+        let Some(djs) = dj_by_path.get(key) else {
+            continue;
+        };
         if rbs.len() == 1 && djs.len() == 1 {
             let (a, b) = (rbs[0], djs[0]);
             if corroborates(a, b) {
@@ -190,30 +221,55 @@ pub fn reconcile(
 
     // 3. Content hash, only among equal sizes.
     let mut dj_by_size: BTreeMap<u64, Vec<&Track>> = BTreeMap::new();
-    for t in dj.tracks.values().filter(|t| eligible(t) && !used_dj.contains(&t.native_id)) {
+    for t in dj
+        .tracks
+        .values()
+        .filter(|t| eligible(t) && !used_dj.contains(&t.native_id))
+    {
         if let (Some(sz), Some(_)) = (t.file_size, &t.local_path) {
             if sz > 0 {
                 dj_by_size.entry(sz).or_default().push(t);
             }
         }
     }
-    let rb_rest: Vec<&Track> =
-        rb.tracks.values().filter(|t| eligible(t) && !used_rb.contains(&t.native_id)).collect();
+    let rb_rest: Vec<&Track> = rb
+        .tracks
+        .values()
+        .filter(|t| eligible(t) && !used_rb.contains(&t.native_id))
+        .collect();
     let mut hash_cache: HashMap<String, Option<String>> = HashMap::new();
     let mut get_hash = |p: &str, hasher: &mut dyn ContentHasher| -> Option<String> {
-        hash_cache.entry(p.to_string()).or_insert_with(|| hasher.hash(p)).clone()
+        hash_cache
+            .entry(p.to_string())
+            .or_insert_with(|| hasher.hash(p))
+            .clone()
     };
     for a in &rb_rest {
-        let (Some(sz), Some(pa)) = (a.file_size, &a.local_path) else { continue };
-        let Some(cands) = dj_by_size.get(&sz) else { continue };
-        let cands: Vec<&&Track> = cands.iter().filter(|t| !used_dj.contains(&t.native_id)).collect();
+        let (Some(sz), Some(pa)) = (a.file_size, &a.local_path) else {
+            continue;
+        };
+        let Some(cands) = dj_by_size.get(&sz) else {
+            continue;
+        };
+        let cands: Vec<&&Track> = cands
+            .iter()
+            .filter(|t| !used_dj.contains(&t.native_id))
+            .collect();
         if cands.is_empty() {
             continue;
         }
-        let Some(ha) = get_hash(pa, hasher) else { continue };
+        let Some(ha) = get_hash(pa, hasher) else {
+            continue;
+        };
         let hits: Vec<&&Track> = cands
             .into_iter()
-            .filter(|b| b.local_path.as_deref().and_then(|p| get_hash(p, hasher)).as_deref() == Some(ha.as_str()))
+            .filter(|b| {
+                b.local_path
+                    .as_deref()
+                    .and_then(|p| get_hash(p, hasher))
+                    .as_deref()
+                    == Some(ha.as_str())
+            })
             .collect();
         match hits.len() {
             0 => {}
@@ -241,12 +297,20 @@ pub fn reconcile(
 
     // 4. Metadata suggestions.
     let mut dj_by_meta: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
-    for t in dj.tracks.values().filter(|t| !t.deleted && !used_dj.contains(&t.native_id)) {
+    for t in dj
+        .tracks
+        .values()
+        .filter(|t| !t.deleted && !used_dj.contains(&t.native_id))
+    {
         if let (Some(ti), Some(ar)) = (norm_text(&t.title), norm_text(&t.artist)) {
             dj_by_meta.entry((ti, ar)).or_default().push(t);
         }
     }
-    for a in rb.tracks.values().filter(|t| !t.deleted && !used_rb.contains(&t.native_id)) {
+    for a in rb
+        .tracks
+        .values()
+        .filter(|t| !t.deleted && !used_rb.contains(&t.native_id))
+    {
         if let (Some(ti), Some(ar)) = (norm_text(&a.title), norm_text(&a.artist)) {
             for b in dj_by_meta.get(&(ti, ar)).into_iter().flatten() {
                 let close = match (a.duration_ms, b.duration_ms) {
@@ -264,10 +328,18 @@ pub fn reconcile(
         }
     }
 
-    report.unmatched_rekordbox =
-        rb.tracks.values().filter(|t| !t.deleted && !used_rb.contains(&t.native_id)).map(|t| t.native_id.clone()).collect();
-    report.unmatched_djay =
-        dj.tracks.values().filter(|t| !t.deleted && !used_dj.contains(&t.native_id)).map(|t| t.native_id.clone()).collect();
+    report.unmatched_rekordbox = rb
+        .tracks
+        .values()
+        .filter(|t| !t.deleted && !used_rb.contains(&t.native_id))
+        .map(|t| t.native_id.clone())
+        .collect();
+    report.unmatched_djay = dj
+        .tracks
+        .values()
+        .filter(|t| !t.deleted && !used_dj.contains(&t.native_id))
+        .map(|t| t.native_id.clone())
+        .collect();
     report
 }
 
@@ -327,11 +399,25 @@ mod tests {
             ],
         );
         let mut h = MapHasher(
-            [("/m/b.mp3".to_string(), "h".to_string()), ("/other/b-renamed.mp3".to_string(), "h".to_string())].into(),
+            [
+                ("/m/b.mp3".to_string(), "h".to_string()),
+                ("/other/b-renamed.mp3".to_string(), "h".to_string()),
+            ]
+            .into(),
             0,
         );
         let r = reconcile(&rb, &dj, &[], &mut h);
-        let pairs: Vec<_> = r.pairs.iter().map(|p| (p.rekordbox.clone().unwrap(), p.djay.clone().unwrap(), p.method)).collect();
+        let pairs: Vec<_> = r
+            .pairs
+            .iter()
+            .map(|p| {
+                (
+                    p.rekordbox.clone().unwrap(),
+                    p.djay.clone().unwrap(),
+                    p.method,
+                )
+            })
+            .collect();
         // "/m/a.mp3" vs "/M/A.mp3" is case-sensitive on a generic POSIX path: no match.
         assert!(pairs.contains(&("2".into(), "y".into(), MatchMethod::ContentHash)));
         assert_eq!(r.ambiguous.len(), 2, "{:?}", r.ambiguous);
@@ -340,8 +426,14 @@ mod tests {
 
     #[test]
     fn existing_mapping_survives_and_dormant() {
-        let rb = snap(Side::Rekordbox, vec![track("1", Some("/Users/a/x.mp3"), 1000, 1)]);
-        let dj = snap(Side::Djay, vec![track("q", Some("/Users/a/X.mp3"), 1000, 1)]);
+        let rb = snap(
+            Side::Rekordbox,
+            vec![track("1", Some("/Users/a/x.mp3"), 1000, 1)],
+        );
+        let dj = snap(
+            Side::Djay,
+            vec![track("q", Some("/Users/a/X.mp3"), 1000, 1)],
+        );
         let m = TrackMapping {
             canonical_id: Uuid::new_v4(),
             rekordbox: Some("1".into()),
@@ -357,8 +449,14 @@ mod tests {
 
     #[test]
     fn mac_paths_case_insensitive() {
-        let rb = snap(Side::Rekordbox, vec![track("1", Some("/Users/a/x.mp3"), 1000, 1)]);
-        let dj = snap(Side::Djay, vec![track("q", Some("/Users/a/X.mp3"), 1000, 1)]);
+        let rb = snap(
+            Side::Rekordbox,
+            vec![track("1", Some("/Users/a/x.mp3"), 1000, 1)],
+        );
+        let dj = snap(
+            Side::Djay,
+            vec![track("q", Some("/Users/a/X.mp3"), 1000, 1)],
+        );
         let r = reconcile(&rb, &dj, &[], &mut NoHasher);
         assert_eq!(r.pairs.len(), 1);
         assert_eq!(r.pairs[0].method, MatchMethod::ExactPath);

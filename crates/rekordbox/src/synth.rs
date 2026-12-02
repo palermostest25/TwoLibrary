@@ -13,7 +13,11 @@ pub struct SynthTrack<'a> {
 }
 
 /// Create a library with the given tracks, no cues and no playlists.
-pub fn create(path: &Path, key: Option<&str>, tracks: &[SynthTrack]) -> rusqlite::Result<Connection> {
+pub fn create(
+    path: &Path,
+    key: Option<&str>,
+    tracks: &[SynthTrack],
+) -> rusqlite::Result<Connection> {
     let c = Connection::open(path)?;
     if let Some(k) = key {
         c.pragma_update(None, "key", k)?;
@@ -31,7 +35,15 @@ pub fn create(path: &Path, key: Option<&str>, tracks: &[SynthTrack]) -> rusqlite
     Ok(c)
 }
 
-pub fn add_cue(c: &Connection, id: &str, content: &str, kind: i64, in_ms: i64, out_ms: i64, comment: &str) -> rusqlite::Result<()> {
+pub fn add_cue(
+    c: &Connection,
+    id: &str,
+    content: &str,
+    kind: i64,
+    in_ms: i64,
+    out_ms: i64,
+    comment: &str,
+) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO djmdCue(ID, ContentID, InMsec, OutMsec, Kind, Color, ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, CueMicrosec, ContentUUID, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, -1, 0, 0, ?6, 0, ?7, ?8, ?9, ?9)",
@@ -40,7 +52,14 @@ pub fn add_cue(c: &Connection, id: &str, content: &str, kind: i64, in_ms: i64, o
     Ok(())
 }
 
-pub fn add_playlist(c: &Connection, id: &str, name: &str, attribute: i64, parent: &str, entries: &[&str]) -> rusqlite::Result<()> {
+pub fn add_playlist(
+    c: &Connection,
+    id: &str,
+    name: &str,
+    attribute: i64,
+    parent: &str,
+    entries: &[&str],
+) -> rusqlite::Result<()> {
     c.execute("INSERT INTO djmdPlaylist(ID, Seq, Name, Attribute, ParentID, created_at, updated_at) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?5)", params![id, name, attribute, parent, T])?;
     for (i, t) in entries.iter().enumerate() {
         c.execute(

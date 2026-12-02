@@ -23,10 +23,16 @@ impl Stick {
         for dir in ["PIONEER", ".PIONEER"] {
             let rb = root.join(dir).join("rekordbox");
             if rb.join(twolibrary_usb_onelibrary::DB_FILE).is_file() {
-                return Some(Stick { root: root.to_path_buf(), pioneer: dir.into() });
+                return Some(Stick {
+                    root: root.to_path_buf(),
+                    pioneer: dir.into(),
+                });
             }
             if rb.is_dir() && found.is_none() {
-                found = Some(Stick { root: root.to_path_buf(), pioneer: dir.into() });
+                found = Some(Stick {
+                    root: root.to_path_buf(),
+                    pioneer: dir.into(),
+                });
             }
         }
         found
@@ -45,7 +51,8 @@ impl Stick {
         self.rekordbox_dir().join("exportExt.pdb")
     }
     pub fn onelibrary_db(&self) -> PathBuf {
-        self.rekordbox_dir().join(twolibrary_usb_onelibrary::DB_FILE)
+        self.rekordbox_dir()
+            .join(twolibrary_usb_onelibrary::DB_FILE)
     }
     pub fn manifest(&self) -> PathBuf {
         self.rekordbox_dir().join(MANIFEST)
@@ -69,8 +76,14 @@ pub struct FileState {
 
 pub fn file_state(p: &Path) -> std::io::Result<Option<FileState>> {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.file_type().is_file() => Ok(Some(FileState { size: m.len(), sha256: twolibrary_platform::fsio::sha256_file(p)? })),
-        Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is not a regular file", p.display()))),
+        Ok(m) if m.file_type().is_file() => Ok(Some(FileState {
+            size: m.len(),
+            sha256: twolibrary_platform::fsio::sha256_file(p)?,
+        })),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} is not a regular file", p.display()),
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

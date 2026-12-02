@@ -88,14 +88,19 @@ impl AnlzFile {
 }
 
 fn be32(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..o + 4)
+        .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 fn be16(d: &[u8], o: usize) -> Option<u16> {
     d.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]))
 }
 
 fn utf16be(d: &[u8]) -> String {
-    let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+    let units: Vec<u16> = d
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .take_while(|u| *u != 0)
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -108,15 +113,27 @@ pub fn parse(data: &[u8]) -> Result<AnlzFile, AnlzError> {
     let len_header = be32(data, 4).unwrap() as usize;
     let len_file = be32(data, 8).unwrap();
     if len_file as usize != data.len() {
-        return Err(AnlzError::LengthMismatch { header: len_file, actual: data.len() });
+        return Err(AnlzError::LengthMismatch {
+            header: len_file,
+            actual: data.len(),
+        });
     }
     if len_header < 12 || len_header > data.len() {
         return Err(AnlzError::BadSection { offset: 0 });
     }
-    let mut out = AnlzFile { len: data.len(), sections: vec![], path: None, cues: vec![], beat_grid: None, waveform_tags: vec![] };
+    let mut out = AnlzFile {
+        len: data.len(),
+        sections: vec![],
+        path: None,
+        cues: vec![],
+        beat_grid: None,
+        waveform_tags: vec![],
+    };
     let mut off = len_header;
     while off < data.len() {
-        let tag_bytes = data.get(off..off + 4).ok_or(AnlzError::BadSection { offset: off })?;
+        let tag_bytes = data
+            .get(off..off + 4)
+            .ok_or(AnlzError::BadSection { offset: off })?;
         let lh = be32(data, off + 4).ok_or(AnlzError::BadSection { offset: off })?;
         let lt = be32(data, off + 8).ok_or(AnlzError::BadSection { offset: off })?;
         if lh < 12 || lt < lh || off + lt as usize > data.len() {
@@ -127,7 +144,9 @@ pub fn parse(data: &[u8]) -> Result<AnlzFile, AnlzError> {
         match tag.as_str() {
             "PPTH" => {
                 let n = be32(sec, 12).ok_or_else(|| bad(&tag, "short header"))? as usize;
-                let p = sec.get(lh as usize..lh as usize + n).ok_or_else(|| bad(&tag, "path out of bounds"))?;
+                let p = sec
+                    .get(lh as usize..lh as usize + n)
+                    .ok_or_else(|| bad(&tag, "path out of bounds"))?;
                 out.path = Some(utf16be(p));
             }
             "PCOB" => parse_pcob(sec, lh as usize, &mut out.cues)?,
@@ -147,14 +166,22 @@ pub fn parse(data: &[u8]) -> Result<AnlzFile, AnlzError> {
             t if t.starts_with("PWV") || t == "PWAV" => out.waveform_tags.push(tag.clone()),
             _ => {}
         }
-        out.sections.push(SectionInfo { tag, offset: off, len_header: lh, len_tag: lt });
+        out.sections.push(SectionInfo {
+            tag,
+            offset: off,
+            len_header: lh,
+            len_tag: lt,
+        });
         off += lt as usize;
     }
     Ok(out)
 }
 
 fn bad(tag: &str, why: &str) -> AnlzError {
-    AnlzError::BadPayload { tag: tag.to_string(), why: why.to_string() }
+    AnlzError::BadPayload {
+        tag: tag.to_string(),
+        why: why.to_string(),
+    }
 }
 
 fn list_kind(v: u32) -> CueListKind {
@@ -170,7 +197,9 @@ fn parse_pcob(sec: &[u8], lh: usize, cues: &mut Vec<AnlzCue>) -> Result<(), Anlz
     let n = be16(sec, 18).ok_or_else(|| bad("PCOB", "short header"))? as usize;
     let mut o = lh;
     for _ in 0..n {
-        let e = sec.get(o..).ok_or_else(|| bad("PCOB", "entry out of bounds"))?;
+        let e = sec
+            .get(o..)
+            .ok_or_else(|| bad("PCOB", "entry out of bounds"))?;
         if e.get(..4) != Some(b"PCPT") {
             return Err(bad("PCOB", "expected PCPT entry"));
         }
@@ -203,7 +232,9 @@ fn parse_pco2(sec: &[u8], lh: usize, cues: &mut Vec<AnlzCue>) -> Result<(), Anlz
     let n = be16(sec, 16).ok_or_else(|| bad("PCO2", "short header"))? as usize;
     let mut o = lh;
     for _ in 0..n {
-        let e = sec.get(o..).ok_or_else(|| bad("PCO2", "entry out of bounds"))?;
+        let e = sec
+            .get(o..)
+            .ok_or_else(|| bad("PCO2", "entry out of bounds"))?;
         if e.get(..4) != Some(b"PCP2") {
             return Err(bad("PCO2", "expected PCP2 entry"));
         }
@@ -218,7 +249,9 @@ fn parse_pco2(sec: &[u8], lh: usize, cues: &mut Vec<AnlzCue>) -> Result<(), Anlz
         let color = e[28];
         let len_comment = be32(e, 0x28).unwrap_or(0) as usize;
         let comment = if len_comment > 0 {
-            let c = e.get(0x2c..0x2c + len_comment).ok_or_else(|| bad("PCO2", "comment out of bounds"))?;
+            let c = e
+                .get(0x2c..0x2c + len_comment)
+                .ok_or_else(|| bad("PCO2", "comment out of bounds"))?;
             Some(utf16be(c)).filter(|s| !s.is_empty())
         } else {
             None
@@ -254,7 +287,11 @@ pub mod synth {
     }
 
     pub fn ppth(path: &str) -> Vec<u8> {
-        let mut p: Vec<u8> = path.encode_utf16().chain(Some(0)).flat_map(|u| u.to_be_bytes()).collect();
+        let mut p: Vec<u8> = path
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
         let n = p.len() as u32;
         let hdr = n.to_be_bytes();
         let body = std::mem::take(&mut p);
@@ -282,7 +319,14 @@ pub mod synth {
             rest.extend_from_slice(&4u32.to_be_bytes()); // status
             rest.extend_from_slice(&0x10000u32.to_be_bytes());
             rest.extend_from_slice(&(if i == 0 { 0xffff } else { i as u16 - 1 }).to_be_bytes());
-            rest.extend_from_slice(&(if i + 1 == cues.len() { 0xffff } else { i as u16 + 1 }).to_be_bytes());
+            rest.extend_from_slice(
+                &(if i + 1 == cues.len() {
+                    0xffff
+                } else {
+                    i as u16 + 1
+                })
+                .to_be_bytes(),
+            );
             let mut b = Vec::new();
             b.push(if c.loop_end_ms.is_some() { 2 } else { 1 });
             b.push(0);
@@ -313,7 +357,15 @@ pub mod synth {
             b.extend_from_slice(&[0; 7]);
             b.extend_from_slice(&0u16.to_be_bytes());
             b.extend_from_slice(&0u16.to_be_bytes());
-            let com: Vec<u8> = if c.comment.is_empty() { vec![] } else { c.comment.encode_utf16().chain(Some(0)).flat_map(|u| u.to_be_bytes()).collect() };
+            let com: Vec<u8> = if c.comment.is_empty() {
+                vec![]
+            } else {
+                c.comment
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .flat_map(|u| u.to_be_bytes())
+                    .collect()
+            };
             b.extend_from_slice(&(com.len() as u32).to_be_bytes());
             b.extend_from_slice(&com);
             b.extend_from_slice(&[0, 0, 0, 0]); // colour code + RGB
@@ -366,10 +418,29 @@ mod tests {
     #[test]
     fn synthetic_round_trip() {
         let cues = vec![
-            SynthCue { hot: 1, loop_end_ms: None, time_ms: 1000, color_id: 3, comment: "Drop".into() },
-            SynthCue { hot: 3, loop_end_ms: Some(9000), time_ms: 5000, color_id: 0, comment: String::new() },
+            SynthCue {
+                hot: 1,
+                loop_end_ms: None,
+                time_ms: 1000,
+                color_id: 3,
+                comment: "Drop".into(),
+            },
+            SynthCue {
+                hot: 3,
+                loop_end_ms: Some(9000),
+                time_ms: 5000,
+                color_id: 0,
+                comment: String::new(),
+            },
         ];
-        let f = file(&[ppth("/Contents/A/b.mp3"), pqtz(128.0, 16), pwav(400), pcob(true, &cues), pcob(false, &[]), pco2(true, &cues)]);
+        let f = file(&[
+            ppth("/Contents/A/b.mp3"),
+            pqtz(128.0, 16),
+            pwav(400),
+            pcob(true, &cues),
+            pcob(false, &[]),
+            pco2(true, &cues),
+        ]);
         let a = parse(&f).unwrap();
         assert_eq!(a.path.as_deref(), Some("/Contents/A/b.mp3"));
         assert_eq!(a.beat_grid.as_ref().unwrap().beats, 16);
