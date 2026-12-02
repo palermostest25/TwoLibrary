@@ -6,6 +6,7 @@ pub mod fsio;
 pub mod lock;
 pub mod process;
 pub mod sqlite;
+pub mod txn;
 pub mod volume;
 pub mod watch;
 

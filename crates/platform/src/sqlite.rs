@@ -58,6 +58,9 @@ fn check_regular(path: &Path) -> Result<(), DbError> {
 
 fn apply_key(conn: &Connection, key: Option<&Passphrase>) -> Result<(), DbError> {
     if let Some(k) = key {
+        // Keep SQLCipher's own logging off stderr; failures are reported
+        // through the returned error instead.
+        let _ = conn.pragma_update(None, "cipher_log_level", "NONE");
         // Passphrase (string) form: SQLCipher derives the key with its KDF.
         conn.pragma_update(None, "key", &k.0)?;
     }

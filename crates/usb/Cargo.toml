@@ -1,8 +1,25 @@
 [package]
 name = "twolibrary-usb"
+description = "USB planner and transactional writer: OneLibrary to legacy Device Library conversion in place"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+twolibrary-core.workspace = true
+twolibrary-platform.workspace = true
+twolibrary-usb-onelibrary.workspace = true
+twolibrary-usb-device.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true

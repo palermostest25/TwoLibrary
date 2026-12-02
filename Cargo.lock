@@ -1233,6 +1233,20 @@ dependencies = [
 [[package]]
 name = "twolibrary-djay"
 version = "0.1.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "twolibrary-core",
+ "twolibrary-platform",
+ "uuid",
+]
 
 [[package]]
 name = "twolibrary-platform"
@@ -1266,6 +1280,21 @@ version = "0.1.0"
 [[package]]
 name = "twolibrary-usb"
 version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tracing",
+ "twolibrary-core",
+ "twolibrary-platform",
+ "twolibrary-usb-device",
+ "twolibrary-usb-onelibrary",
+]
 
 [[package]]
 name = "twolibrary-usb-device"
