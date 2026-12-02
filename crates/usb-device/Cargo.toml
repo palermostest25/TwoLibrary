@@ -1,8 +1,19 @@
 [package]
 name = "twolibrary-usb-device"
+description = "Pioneer device formats for TwoLibrary: legacy export.pdb writer, ANLZ reader, independent verification, hardware profiles"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rekordcrate.workspace = true
+binrw.workspace = true
+fallible-iterator = "0.3"
+
+[dev-dependencies]
+proptest.workspace = true

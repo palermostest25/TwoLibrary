@@ -1,8 +1,20 @@
 [package]
 name = "twolibrary-usb-onelibrary"
+description = "Read OneLibrary (exportLibrary.db) device databases for TwoLibrary; synthetic fixture writer for tests"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+twolibrary-platform.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
