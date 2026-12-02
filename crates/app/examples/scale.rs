@@ -8,15 +8,27 @@ use twolibrary_djay::synth::{cue_point, SynthLibrary, ROOT};
 use twolibrary_platform::process::FixedProbe;
 
 fn peak_rss_kb() -> Option<u64> {
-    std::fs::read_to_string("/proc/self/status").ok()?.lines().find(|l| l.starts_with("VmHWM"))?.split_whitespace().nth(1)?.parse().ok()
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find(|l| l.starts_with("VmHWM"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 fn main() {
-    let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(50_000);
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(50_000);
     let dir = tempfile::tempdir().unwrap();
     let t0 = Instant::now();
     let rb_db = dir.path().join("master.db");
-    let paths: Vec<String> = (0..n).map(|i| format!("/Users/dj/Music/Artist {}/Track {i}.mp3", i % 500)).collect();
+    let paths: Vec<String> = (0..n)
+        .map(|i| format!("/Users/dj/Music/Artist {}/Track {i}.mp3", i % 500))
+        .collect();
     {
         let c = twolibrary_rekordbox::synth::create(&rb_db, None, &[]).unwrap();
         c.execute_batch("BEGIN").unwrap();
@@ -27,13 +39,32 @@ fn main() {
             )
             .unwrap();
             if i % 2 == 0 {
-                twolibrary_rekordbox::synth::add_cue(&c, &format!("c{i}"), &(1000 + i).to_string(), 1, 1000, -1, "").unwrap();
+                twolibrary_rekordbox::synth::add_cue(
+                    &c,
+                    &format!("c{i}"),
+                    &(1000 + i).to_string(),
+                    1,
+                    1000,
+                    -1,
+                    "",
+                )
+                .unwrap();
             }
         }
         for p in 0..10 {
-            let ids: Vec<String> = (0..2000).map(|k| (1000 + (p * 2000 + k) % n).to_string()).collect();
+            let ids: Vec<String> = (0..2000)
+                .map(|k| (1000 + (p * 2000 + k) % n).to_string())
+                .collect();
             let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-            twolibrary_rekordbox::synth::add_playlist(&c, &format!("pl{p}"), &format!("List {p}"), 0, "root", &refs).unwrap();
+            twolibrary_rekordbox::synth::add_playlist(
+                &c,
+                &format!("pl{p}"),
+                &format!("List {p}"),
+                0,
+                "root",
+                &refs,
+            )
+            .unwrap();
         }
         c.execute_batch("COMMIT").unwrap();
     }
@@ -43,15 +74,35 @@ fn main() {
         l.conn.execute_batch("BEGIN").unwrap();
         for (i, p) in paths.iter().enumerate() {
             let key = format!("k{i:08}");
-            l.add_track(&key, &format!("Track {i}"), "A", 300.0, &format!("file://{}", p.replace(' ', "%20"))).unwrap();
+            l.add_track(
+                &key,
+                &format!("Track {i}"),
+                "A",
+                300.0,
+                &format!("file://{}", p.replace(' ', "%20")),
+            )
+            .unwrap();
             if i % 2 == 0 {
-                l.set_cues(&key, &format!("Track {i}"), "A", 300.0, vec![cue_point(1.0, -1.0, 0, None)]).unwrap();
+                l.set_cues(
+                    &key,
+                    &format!("Track {i}"),
+                    "A",
+                    300.0,
+                    vec![cue_point(1.0, -1.0, 0, None)],
+                )
+                .unwrap();
             }
         }
         for p in 0..10 {
-            let items: Vec<(String, String)> = (0..2000).map(|k| (format!("I{p}-{k}"), format!("k{:08}", (p * 2000 + k) % n))).collect();
-            let refs: Vec<(&str, &str)> = items.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-            l.add_playlist(&format!("P{p}"), &format!("List {p}"), ROOT, 1, &refs).unwrap();
+            let items: Vec<(String, String)> = (0..2000)
+                .map(|k| (format!("I{p}-{k}"), format!("k{:08}", (p * 2000 + k) % n)))
+                .collect();
+            let refs: Vec<(&str, &str)> = items
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            l.add_playlist(&format!("P{p}"), &format!("List {p}"), ROOT, 1, &refs)
+                .unwrap();
         }
         l.conn.execute_batch("COMMIT").unwrap();
     }
@@ -59,15 +110,26 @@ fn main() {
     let mut sess = Session::open(Paths::new(dir.path().join("data"))).unwrap();
     sess.config.rekordbox_db = Some(rb_db);
     sess.config.djay_db = Some(dj_db);
-    sess.probe = Box::new(FixedProbe { rekordbox: Ok(false), djay: Ok(false) });
+    sess.probe = Box::new(FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    });
     let t1 = Instant::now();
-    let (p, rep) = { let o = sess.config.sync_options(); plan(&mut sess, o) }.unwrap();
+    let (p, rep) = {
+        let o = sess.config.sync_options();
+        plan(&mut sess, o)
+    }
+    .unwrap();
     let first = t1.elapsed();
     let t2 = Instant::now();
     apply(&mut sess, &p.plan_id).unwrap();
     let apply_t = t2.elapsed();
     let t3 = Instant::now();
-    let (p2, _) = { let o = sess.config.sync_options(); plan(&mut sess, o) }.unwrap();
+    let (p2, _) = {
+        let o = sess.config.sync_options();
+        plan(&mut sess, o)
+    }
+    .unwrap();
     let steady = t3.elapsed();
     println!(
         "tracks={n} matched={} playlists_paired={} first_plan={:?} (ops {}, conflicts {}, blocked {}) baseline_apply={:?} steady_plan={:?} (ops {}, conflicts {}) files_hashed={} build={:?} peak_rss_kb={:?}",
