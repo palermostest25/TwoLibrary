@@ -13,7 +13,6 @@ confidence-threshold = 0.9
 
 [advisories]
 ignore = []
-git-fetch-with-cli = true
 
 [bans]
 multiple-versions = "allow"

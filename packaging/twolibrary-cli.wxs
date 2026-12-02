@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-user MSI for the TwoLibrary command-line tool, buildable on Linux with
+     msitools (wixl). The full app MSI is built on Windows by apps/windows/build.ps1. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="TwoLibrary CLI" Language="1033" Version="$(var.Version)" Manufacturer="TwoLibrary contributors" UpgradeCode="18986E5B-0B93-555F-BDA6-C7F99F45299E">
+    <Package InstallerVersion="200" Compressed="yes" InstallScope="perUser" Comments="TwoLibrary command-line tool" />
+    <Media Id="1" Cabinet="cli.cab" EmbedCab="yes" />
+    <Property Id="ALLUSERS" Value="2" />
+    <Property Id="MSIINSTALLPERUSER" Value="1" />
+    <MajorUpgrade DowngradeErrorMessage="A newer TwoLibrary CLI is already installed." />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="TwoLibrary CLI">
+            <Component Id="Cli" Guid="*">
+              <File Id="cli" Source="$(var.Bin)/twolibrary.exe" Name="twolibrary.exe" />
+              <File Id="lic" Source="LICENSE" Name="LICENSE.txt" />
+              <File Id="notices" Source="THIRD_PARTY_NOTICES.md" Name="THIRD_PARTY_NOTICES.md" />
+              <RegistryValue Root="HKCU" Key="Software\TwoLibrary\CLI" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+              <RemoveFolder Id="rmInstall" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Level="1"><ComponentRef Id="Cli" /></Feature>
+  </Product>
+</Wix>
