@@ -1,0 +1,29 @@
+<!-- TwoLibrary MSI (WiX Toolset v5). Per-user install: no administrator rights. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="TwoLibrary" Manufacturer="TwoLibrary contributors" Version="$(var.Version)"
+           UpgradeCode="{9BAD4E50-0A8A-5C49-9FE4-02AC5F9BF4FB}" Scope="perUser" Compressed="yes">
+    <SummaryInformation Description="TwoLibrary — rekordbox / djay Pro library companion and USB converter" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of TwoLibrary is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="TwoLibrary">
+          <Files Include="$(var.PublishDir)\**" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="TwoLibraryShortcut" Name="TwoLibrary" Target="[INSTALLFOLDER]TwoLibrary.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\TwoLibrary" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- Uninstall removes the program only. Libraries, TwoLibrary's state and
+         backups under %LOCALAPPDATA%\TwoLibrary are kept on purpose. -->
+  </Package>
+</Wix>

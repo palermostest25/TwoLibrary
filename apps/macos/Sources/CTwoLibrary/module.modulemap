@@ -1,0 +1,5 @@
+module CTwoLibrary [system] {
+    header "shim.h"
+    link "twolibrary_bridge"
+    export *
+}

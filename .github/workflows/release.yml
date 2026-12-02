@@ -1,0 +1,30 @@
+name: release
+
+# Builds release artifacts for a version tag and attaches them to a DRAFT
+# GitHub release. Publishing the draft is a manual decision.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Checksums
+        run: |
+          cd artifacts
+          find . -type f ! -name '*.sha256' -exec sha256sum {} + > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: artifacts/**/*

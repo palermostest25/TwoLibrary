@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TwoLibrary for Windows: WinUI 3 desktop app + notification-area icon over
+       the Rust core (twolibrary_bridge.dll, built by build.ps1). Unpackaged,
+       self-contained; installed by the WiX MSI in ../installer. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>TwoLibrary</RootNamespace>
+    <AssemblyName>TwoLibrary</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0</Version>
+    <Company>TwoLibrary contributors</Company>
+    <Product>TwoLibrary</Product>
+    <Description>Keeps rekordbox and djay Pro libraries in step; converts OneLibrary USB sticks for legacy players.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260804001" />
+    <PackageReference Include="H.NotifyIcon.WinUI" Version="2.3.2" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Native core, produced by cargo before dotnet publish. -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary_bridge.dll" Link="twolibrary_bridge.dll" CopyToOutputDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary.exe" Link="twolibrary.exe" CopyToOutputDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
+  </ItemGroup>
+</Project>

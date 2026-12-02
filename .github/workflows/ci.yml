@@ -1,0 +1,113 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  package-macos:
+    name: macOS app and DMG (universal)
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app and DMG
+        env:
+          ARCHS: "arm64 x86_64"
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: apps/macos/scripts/build-app.sh
+      - name: Smoke test the bundled CLI
+        run: |
+          hdiutil attach dist/*.dmg -mountpoint /tmp/tl -nobrowse
+          /tmp/tl/TwoLibrary.app/Contents/Resources/bin/twolibrary --version
+          /tmp/tl/TwoLibrary.app/Contents/Resources/bin/twolibrary --json compat
+          hdiutil detach /tmp/tl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwoLibrary-macos
+          path: dist/*
+
+  package-windows:
+    name: Windows app and MSI (${{ matrix.arch }})
+    needs: test
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app, MSI and CLI zip
+        shell: pwsh
+        run: apps/windows/build.ps1 -Arch ${{ matrix.arch }}
+      - name: Install, smoke test, uninstall
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem dist\*.msi | Select-Object -First 1
+          Start-Process msiexec.exe -Wait -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v install.log"
+          $exe = "$env:LOCALAPPDATA\Programs\TwoLibrary\twolibrary.exe"
+          if (-not (Test-Path $exe)) { Get-Content install.log -Tail 50; throw "not installed" }
+          & $exe --version
+          & $exe --json compat
+          Start-Process msiexec.exe -Wait -ArgumentList "/x `"$($msi.FullName)`" /qn"
+          if (Test-Path $exe) { throw "not uninstalled" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwoLibrary-windows-${{ matrix.arch }}
+          path: dist/*
+
+  supply-chain:
+    name: SBOM, licenses and advisories
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install tools
+        run: cargo install --locked cargo-cyclonedx@0.5.10 cargo-deny@0.22.2
+      - name: SBOM (CycloneDX)
+        run: cargo cyclonedx --format json --all-features
+      - name: Licenses and advisories
+        run: cargo deny check licenses advisories bans sources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"

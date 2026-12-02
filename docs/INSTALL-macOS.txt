@@ -1,0 +1,12 @@
+TwoLibrary for macOS
+
+1. Drag TwoLibrary to Applications.
+2. The first time, right-click TwoLibrary and choose Open. Unless this build
+   was signed with a Developer ID, macOS asks you to confirm.
+3. TwoLibrary runs in the menu bar. Choose "Open TwoLibrary…" to select your
+   rekordbox and djay libraries.
+
+Command line: /Applications/TwoLibrary.app/Contents/Resources/bin/twolibrary
+
+Desktop writes are disabled in this release (no app build is validated yet).
+USB conversion is experimental: test the stick on your player before a gig.
