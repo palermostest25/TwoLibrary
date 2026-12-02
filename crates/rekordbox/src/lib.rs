@@ -7,6 +7,7 @@
 
 pub mod reader;
 pub mod schema;
+pub mod synth;
 pub mod writer;
 pub mod xml;
 

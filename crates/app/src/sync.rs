@@ -1,0 +1,348 @@
+//! Desktop sync: scan, plan, apply.
+
+use crate::config::{Config, Paths};
+use crate::keys::{self, KeyName};
+use crate::{AppError, Result};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use twolibrary_core::compat::{CapabilitySet, CompatRegistry};
+use twolibrary_core::matching::{reconcile, ContentHasher, MatchReport, TrackMapping};
+use twolibrary_core::model::{Availability, LibrarySnapshot, Side};
+use twolibrary_core::plan::Plan;
+use twolibrary_core::sync::{advance_baseline, pair_playlists, plan_sync, record_created, SyncInput, SyncOptions};
+use twolibrary_platform::process::{DjApp, ProcessProbe, SystemProbe};
+use twolibrary_platform::sqlite::Passphrase;
+use twolibrary_state::Store;
+
+pub fn dj_app(side: Side) -> DjApp {
+    match side {
+        Side::Rekordbox => DjApp::Rekordbox,
+        Side::Djay => DjApp::Djay,
+    }
+}
+
+pub struct Session {
+    pub paths: Paths,
+    pub store: Store,
+    pub config: Config,
+    pub probe: Box<dyn ProcessProbe>,
+    pub registry: CompatRegistry,
+    /// Passphrase override (native apps pass keychain values here).
+    pub rekordbox_key: Option<Passphrase>,
+    /// Test builds only: app version reported for synthetic libraries.
+    #[cfg(feature = "test-hooks")]
+    pub test_app_version: Option<String>,
+}
+
+impl Session {
+    pub fn open(paths: Paths) -> Result<Self> {
+        let store = paths.open_store()?;
+        let config = Config::load(&store)?;
+        Ok(Session {
+            paths,
+            store,
+            config,
+            probe: Box::new(SystemProbe),
+            registry: CompatRegistry::embedded()?,
+            rekordbox_key: None,
+            #[cfg(feature = "test-hooks")]
+            test_app_version: None,
+        })
+    }
+
+    pub fn save_config(&self) -> Result<()> {
+        self.config.save(&self.store)
+    }
+
+    pub fn rb_key(&self, db: &Path) -> Result<Option<Passphrase>> {
+        let configured = self.rekordbox_key.clone().or_else(|| keys::get(&self.paths, KeyName::Rekordbox));
+        twolibrary_rekordbox::key_for(db, configured.as_ref()).map_err(AppError::Config)
+    }
+
+    pub fn read_side(&self, side: Side) -> Result<LibrarySnapshot> {
+        #[allow(unused_mut)]
+        let mut snap = self.read_side_inner(side)?;
+        #[cfg(feature = "test-hooks")]
+        if let Some(v) = &self.test_app_version {
+            snap.source.app_version = Some(v.clone());
+        }
+        Ok(snap)
+    }
+
+    fn read_side_inner(&self, side: Side) -> Result<LibrarySnapshot> {
+        match side {
+            Side::Rekordbox => {
+                let db = self.config.rekordbox_db_or_err()?;
+                let key = self.rb_key(db)?;
+                Ok(twolibrary_rekordbox::read_library(db, key.as_ref())?)
+            }
+            Side::Djay => Ok(twolibrary_djay::read_library(self.config.djay_db_or_err()?)?.snapshot),
+        }
+    }
+
+    pub fn capabilities(&self, snap: &LibrarySnapshot) -> CapabilitySet {
+        self.registry.capabilities_for(&snap.source)
+    }
+}
+
+/// Hashes files lazily (only candidates of equal size are ever hashed).
+pub struct FileHasher {
+    pub hashed: usize,
+}
+
+impl ContentHasher for FileHasher {
+    fn hash(&mut self, p: &str) -> Option<String> {
+        let path = std::path::Path::new(p);
+        if !path.is_file() {
+            return None;
+        }
+        self.hashed += 1;
+        twolibrary_platform::fsio::sha256_file(path).ok()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SideSummary {
+    pub app: String,
+    pub app_version: Option<String>,
+    pub availability: Availability,
+    pub tracks: usize,
+    pub cues: usize,
+    pub playlists: usize,
+    pub capabilities: Vec<String>,
+    pub write_status: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanReport {
+    pub rekordbox: SideSummary,
+    pub djay: SideSummary,
+    pub matched: usize,
+    pub ambiguous: usize,
+    pub suggestions: usize,
+    pub unmatched_rekordbox: usize,
+    pub unmatched_djay: usize,
+    pub dormant: usize,
+    pub playlists_paired: usize,
+    pub files_hashed: usize,
+    pub notes: Vec<String>,
+    #[serde(skip)]
+    pub matches: MatchReport,
+}
+
+fn summary(s: &LibrarySnapshot, reg: &CompatRegistry) -> SideSummary {
+    let caps = reg.capabilities_for(&s.source);
+    SideSummary {
+        app: s.source.app.clone(),
+        app_version: s.source.app_version.clone(),
+        availability: s.availability,
+        tracks: s.live_tracks().count(),
+        cues: s.cues.values().map(|v| v.len()).sum(),
+        playlists: s.playlists.len(),
+        capabilities: caps.iter().map(|c| format!("{c:?}")).collect(),
+        write_status: reg.explain(&s.source),
+        warnings: s.warnings.clone(),
+    }
+}
+
+pub struct Scanned {
+    pub rekordbox: LibrarySnapshot,
+    pub djay: LibrarySnapshot,
+    pub report: ScanReport,
+    pub tracks: Vec<TrackMapping>,
+    pub playlists: Vec<twolibrary_core::sync::PlaylistMapping>,
+}
+
+/// Read both libraries (read-only) and reconcile. New pairings are stored as
+/// unverified mappings; nothing is written to either vendor database.
+pub fn scan(sess: &mut Session) -> Result<Scanned> {
+    let rb = sess.read_side(Side::Rekordbox)?;
+    let dj = sess.read_side(Side::Djay)?;
+    let existing = sess.store.track_mappings()?;
+    let mut hasher = FileHasher { hashed: 0 };
+    let m = reconcile(&rb, &dj, &existing, &mut hasher);
+    // Persist pairs (existing ones are re-saved unchanged).
+    sess.store.save_track_mappings(&m.pairs)?;
+    let (pls, notes) = pair_playlists(&rb, &dj, &sess.store.playlist_mappings()?);
+    sess.store.save_playlist_mappings(&pls)?;
+    for (side, s) in [(Side::Rekordbox, &rb), (Side::Djay, &dj)] {
+        sess.store.record_source(side, &s.source)?;
+        sess.store.record_snapshot(side, &s.source.instance_id, &s.revision_digest)?;
+        sess.store.record_capabilities(side, &s.source.instance_id, &sess.capabilities(s))?;
+    }
+    let tracks = sess.store.track_mappings()?;
+    let report = ScanReport {
+        rekordbox: summary(&rb, &sess.registry),
+        djay: summary(&dj, &sess.registry),
+        matched: m.pairs.len(),
+        ambiguous: m.ambiguous.len(),
+        suggestions: m.suggestions.len(),
+        unmatched_rekordbox: m.unmatched_rekordbox.len(),
+        unmatched_djay: m.unmatched_djay.len(),
+        dormant: m.dormant.len(),
+        playlists_paired: pls.iter().filter(|p| p.rekordbox.is_some() && p.djay.is_some()).count(),
+        files_hashed: hasher.hashed,
+        notes,
+        matches: m,
+    };
+    Ok(Scanned { rekordbox: rb, djay: dj, report, tracks, playlists: pls })
+}
+
+/// Scan and compute a plan. The plan is stored and can be applied later by id.
+pub fn plan(sess: &mut Session, options: SyncOptions) -> Result<(Plan, ScanReport)> {
+    let s = scan(sess)?;
+    let baseline = sess.store.baseline()?;
+    let caps: BTreeMap<Side, CapabilitySet> = [(Side::Rekordbox, sess.capabilities(&s.rekordbox)), (Side::Djay, sess.capabilities(&s.djay))].into();
+    let plan = plan_sync(&SyncInput {
+        rekordbox: &s.rekordbox,
+        djay: &s.djay,
+        tracks: &s.tracks,
+        playlists: &s.playlists,
+        baseline: &baseline,
+        capabilities: caps,
+        options,
+    });
+    sess.store.save_sync_plan(&plan)?;
+    sess.store.retire_conflicts_not_in(&plan)?;
+    Ok((plan, s.report))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplyReport {
+    pub plan_id: String,
+    pub applied: Vec<String>,
+    pub failed: Vec<(String, String)>,
+    pub sides_written: Vec<String>,
+    pub backups: Vec<String>,
+    pub conflicts: usize,
+    pub blocked: usize,
+    pub baseline_entities: usize,
+}
+
+/// Apply a stored plan. Requires both libraries to be exactly as they were
+/// when the plan was made; otherwise the caller must plan again.
+pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
+    sess.config.check_lock()?;
+    let plan = sess.store.load_sync_plan(plan_id)?.ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
+    if !plan.ops.is_empty() && !sess.config.writes_consented {
+        return Err(AppError::Blocked("writes are not enabled; make a verified backup and confirm with `twolibrary config set writes-consented true`".into()));
+    }
+    let rb = sess.read_side(Side::Rekordbox)?;
+    let dj = sess.read_side(Side::Djay)?;
+    for (side, s) in [(Side::Rekordbox, &rb), (Side::Djay, &dj)] {
+        if plan.source_revisions.get(&side) != Some(&s.revision_digest) {
+            return Err(AppError::Blocked(format!("{} changed since this plan was made; plan again", side.display_name())));
+        }
+    }
+    let tracks = sess.store.track_mappings()?;
+    let mut playlists = sess.store.playlist_mappings()?;
+    let mut failed: BTreeMap<String, String> = BTreeMap::new();
+    let mut applied = Vec::new();
+    let mut sides_written = Vec::new();
+    let mut backups = Vec::new();
+    // Each side commits independently; cross-app writes are not atomic.
+    for side in [Side::Rekordbox, Side::Djay] {
+        let ops: Vec<_> = plan.ops_for(side).cloned().collect();
+        if ops.is_empty() {
+            continue;
+        }
+        let snap = if side == Side::Rekordbox { &rb } else { &dj };
+        let caps = sess.capabilities(snap);
+        let backup_root = sess.paths.backups(side.as_str());
+        let journal_dir = sess.paths.journal_dir();
+        std::fs::create_dir_all(&backup_root)?;
+        let result: std::result::Result<(String, BTreeMap<uuid::Uuid, String>), String> = match side {
+            Side::Rekordbox => {
+                let db = sess.config.rekordbox_db_or_err()?.to_path_buf();
+                let key = sess.rb_key(&db)?;
+                twolibrary_rekordbox::writer::apply_ops(
+                    &twolibrary_rekordbox::writer::RbWriteSetup {
+                        db_path: &db,
+                        key: key.as_ref(),
+                        probe: sess.probe.as_ref(),
+                        backup_root: &backup_root,
+                        journal_dir: &journal_dir,
+                        plan_id: &plan.plan_id,
+                        capabilities: &caps,
+                    },
+                    &ops,
+                )
+                .map(|j| (j.backup.dir.to_string_lossy().into_owned(), BTreeMap::new()))
+                .map_err(|e| e.to_string())
+            }
+            Side::Djay => {
+                let db = sess.config.djay_db_or_err()?.to_path_buf();
+                twolibrary_djay::writer::apply_ops(
+                    &twolibrary_djay::writer::DjayWriteSetup {
+                        db_path: &db,
+                        probe: sess.probe.as_ref(),
+                        backup_root: &backup_root,
+                        journal_dir: &journal_dir,
+                        plan_id: &plan.plan_id,
+                        capabilities: &caps,
+                    },
+                    &ops,
+                )
+                .map(|a| (a.journal.backup.dir.to_string_lossy().into_owned(), a.created))
+                .map_err(|e| e.to_string())
+            }
+        };
+        match result {
+            Ok((backup, created)) => {
+                for op in &ops {
+                    sess.store.set_op_status(&plan.plan_id, &op.op_id, "verified", None)?;
+                    applied.push(op.op_id.clone());
+                }
+                for (canonical, native) in created {
+                    record_created(&mut playlists, canonical, side, native);
+                }
+                sides_written.push(side.as_str().to_string());
+                backups.push(backup);
+            }
+            Err(e) => {
+                for op in &ops {
+                    sess.store.set_op_status(&plan.plan_id, &op.op_id, "failed", Some(&e))?;
+                    failed.insert(op.op_id.clone(), e.clone());
+                }
+                sess.store.journal("sync.side_failed", &serde_json::json!({"plan": plan.plan_id, "side": side.as_str(), "error": e}))?;
+            }
+        }
+    }
+    sess.store.save_playlist_mappings(&playlists)?;
+    // Re-read and advance baselines for verified entities only.
+    let rb_after = sess.read_side(Side::Rekordbox)?;
+    let dj_after = sess.read_side(Side::Djay)?;
+    let failed_ids: BTreeSet<String> = failed.keys().cloned().collect();
+    let old = sess.store.baseline()?;
+    let new = advance_baseline(&old, &tracks, &playlists, &rb_after, &dj_after, &plan, &failed_ids);
+    let entities = new.cues.len() + new.playlists.len();
+    sess.store.save_baseline(&new)?;
+    // Pairs that are part of a verified baseline are verified.
+    let verified: Vec<TrackMapping> = tracks.iter().filter(|m| new.cues.contains_key(&m.canonical_id)).map(|m| TrackMapping { verified: true, ..m.clone() }).collect();
+    sess.store.save_track_mappings(&verified)?;
+    sess.store.set_plan_status(&plan.plan_id, if failed.is_empty() { "applied" } else { "partial" })?;
+    let report = ApplyReport {
+        plan_id: plan.plan_id.clone(),
+        applied,
+        failed: failed.into_iter().collect(),
+        sides_written,
+        backups,
+        conflicts: plan.conflicts.len(),
+        blocked: plan.blocked.len(),
+        baseline_entities: entities,
+    };
+    sess.store.journal("sync.apply", &report)?;
+    Ok(report)
+}
+
+/// Write a derived rekordbox.xml from one side's current library to `out`.
+pub fn export_xml(sess: &Session, from: Side, out: &Path) -> Result<usize> {
+    let snap = sess.read_side(from)?;
+    let x = twolibrary_rekordbox::xml::write_xml(&snap, &twolibrary_rekordbox::xml::XmlOptions { smart_as_static: false, product_version: env!("CARGO_PKG_VERSION").into() });
+    // Self-check with the strict reader before writing.
+    let lib = twolibrary_rekordbox::xml::read_xml(&x).map_err(|e| AppError::Blocked(e.to_string()))?;
+    twolibrary_platform::fsio::atomic_write(out, x.as_bytes())?;
+    Ok(lib.tracks.len())
+}

@@ -1,0 +1,35 @@
+[package]
+name = "twolibrary-app"
+description = "TwoLibrary orchestration shared by the CLI and the native apps: doctor, scan, sync, switching, USB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+twolibrary-core.workspace = true
+twolibrary-state.workspace = true
+twolibrary-platform.workspace = true
+twolibrary-rekordbox.workspace = true
+twolibrary-djay.workspace = true
+twolibrary-usb.workspace = true
+twolibrary-usb-onelibrary.workspace = true
+twolibrary-usb-device.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true
+twolibrary-app = { path = ".", features = ["test-hooks"] }
+
+[features]
+# Lets integration tests give synthetic libraries an app version so that a
+# test registry can match them. Never enabled in shipped builds.
+test-hooks = []

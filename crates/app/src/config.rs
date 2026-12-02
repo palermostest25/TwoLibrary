@@ -1,0 +1,102 @@
+//! User configuration, stored as settings in the state database.
+
+use crate::{AppError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use twolibrary_core::plan::Direction;
+use twolibrary_core::sync::SyncOptions;
+use twolibrary_state::Store;
+use uuid::Uuid;
+
+/// Where TwoLibrary keeps its own files.
+#[derive(Debug, Clone, Serialize)]
+pub struct Paths {
+    pub data: PathBuf,
+}
+
+impl Paths {
+    pub fn new(data: PathBuf) -> Self {
+        Paths { data }
+    }
+    pub fn default_location() -> Self {
+        Paths { data: twolibrary_platform::data_dir() }
+    }
+    pub fn state_db(&self) -> PathBuf {
+        self.data.join("state.db")
+    }
+    pub fn backups(&self, side: &str) -> PathBuf {
+        self.data.join("backups").join(side)
+    }
+    pub fn journal_dir(&self) -> PathBuf {
+        self.data.join("journal")
+    }
+    pub fn keys_dir(&self) -> PathBuf {
+        self.data.join("keys")
+    }
+    pub fn agent_lock(&self) -> PathBuf {
+        self.data.join("agent.lock")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+    pub fn open_store(&self) -> Result<Store> {
+        std::fs::create_dir_all(&self.data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.data, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(Store::open(&self.state_db())?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Config {
+    /// Explicitly selected rekordbox `master.db`.
+    pub rekordbox_db: Option<PathBuf>,
+    /// Explicitly selected djay `MediaLibrary.db`.
+    pub djay_db: Option<PathBuf>,
+    /// Sync automatically after an app quits (only validated capabilities).
+    pub auto_sync: bool,
+    pub direction: Direction,
+    pub excluded_playlists: BTreeSet<Uuid>,
+    pub create_missing_playlists: bool,
+    pub performance_lock: bool,
+    /// Writes need explicit consent after a verified backup was made.
+    pub writes_consented: bool,
+    /// Backups older than this many days are pruned (pinned ones are kept).
+    pub backup_retention_days: u32,
+    pub start_at_login: bool,
+}
+
+impl Config {
+    pub fn load(store: &Store) -> Result<Config> {
+        Ok(store.get_setting::<Config>("config")?.unwrap_or(Config { backup_retention_days: 30, ..Default::default() }))
+    }
+    pub fn save(&self, store: &Store) -> Result<()> {
+        Ok(store.set_setting("config", self)?)
+    }
+    pub fn sync_options(&self) -> SyncOptions {
+        SyncOptions {
+            direction: self.direction,
+            initial_source_cues: None,
+            initial_source_playlists: None,
+            excluded_playlists: self.excluded_playlists.clone(),
+            create_missing_playlists: self.create_missing_playlists,
+        }
+    }
+    pub fn rekordbox_db_or_err(&self) -> Result<&Path> {
+        self.rekordbox_db.as_deref().ok_or_else(|| AppError::Config("no rekordbox library selected (twolibrary config set rekordbox-db <path>)".into()))
+    }
+    pub fn djay_db_or_err(&self) -> Result<&Path> {
+        self.djay_db.as_deref().ok_or_else(|| AppError::Config("no djay library selected (twolibrary config set djay-db <path>)".into()))
+    }
+    pub fn check_lock(&self) -> Result<()> {
+        if self.performance_lock {
+            Err(AppError::PerformanceLock)
+        } else {
+            Ok(())
+        }
+    }
+}

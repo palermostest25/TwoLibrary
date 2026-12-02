@@ -1208,6 +1208,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "twolibrary-app"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "twolibrary-app",
+ "twolibrary-core",
+ "twolibrary-djay",
+ "twolibrary-platform",
+ "twolibrary-rekordbox",
+ "twolibrary-state",
+ "twolibrary-usb",
+ "twolibrary-usb-device",
+ "twolibrary-usb-onelibrary",
+ "uuid",
+]
+
+[[package]]
 name = "twolibrary-bridge"
 version = "0.1.0"
 
@@ -1289,6 +1313,16 @@ dependencies = [
 [[package]]
 name = "twolibrary-state"
 version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "twolibrary-core",
+ "uuid",
+]
 
 [[package]]
 name = "twolibrary-usb"
