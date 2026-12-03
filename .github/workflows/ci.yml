@@ -35,7 +35,6 @@ jobs:
 
   package-macos:
     name: macOS app and DMG (universal)
-    needs: test
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +62,6 @@ jobs:
 
   package-windows:
     name: Windows app and MSI (${{ matrix.arch }})
-    needs: test
     runs-on: windows-2022
     strategy:
       fail-fast: false

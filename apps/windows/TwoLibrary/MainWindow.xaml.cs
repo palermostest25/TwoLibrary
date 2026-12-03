@@ -10,12 +10,20 @@ public sealed partial class MainWindow : Window
     private string? _planId;
     private string? _usbPlanId;
     private bool _loadingSettings;
+    private bool _quitting;
+
+    /// <summary>Close for real (used by Quit).</summary>
+    public void Shutdown()
+    {
+        _quitting = true;
+        Close();
+    }
 
     public MainWindow()
     {
         InitializeComponent();
         // Closing the window keeps the agent in the notification area.
-        AppWindow.Closing += (s, e) => { e.Cancel = true; AppWindow.Hide(); };
+        AppWindow.Closing += (s, e) => { if (!_quitting) { e.Cancel = true; AppWindow.Hide(); } };
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1000, 680));
         _ = LoadAsync();
     }

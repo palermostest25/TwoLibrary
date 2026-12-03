@@ -124,7 +124,7 @@ final class AppModel: ObservableObject {
         }
         if let login = patch["start_at_login"] as? Bool {
             // Opt-in only; never enabled by default.
-            if login { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
+            LoginItem.set(login)
         }
         await refreshAll()
     }
@@ -151,6 +151,17 @@ final class AppModel: ObservableObject {
         panel.message = "Derived interchange file. TwoLibrary never imports it into rekordbox."
         if panel.runModal() == .OK, let url = panel.url {
             Task { await perform("XML export") { _ = try Bridge.call("xml_export", ["from": side, "out": url.path]) } }
+        }
+    }
+}
+
+/// Opt-in login item (synchronous ServiceManagement API).
+enum LoginItem {
+    static func set(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("TwoLibrary: login item change failed: \(error.localizedDescription)")
         }
     }
 }
