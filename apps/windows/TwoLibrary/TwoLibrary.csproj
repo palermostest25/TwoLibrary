@@ -19,7 +19,7 @@
     <SelfContained>true</SelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.1</Version>
+    <Version>0.3.0</Version>
     <Company>TwoLibrary contributors</Company>
     <Product>TwoLibrary</Product>
     <Description>Keeps rekordbox and djay Pro libraries in step; converts OneLibrary USB sticks for legacy players.</Description>

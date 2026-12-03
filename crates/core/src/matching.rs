@@ -30,7 +30,17 @@ pub enum MatchMethod {
     ExistingMapping,
     ExactPath,
     ContentHash,
+    /// Same title, artist and length, and the only such track on both sides.
+    Metadata,
     UserConfirmed,
+}
+
+/// Matching options.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MatchOptions {
+    /// Pair tracks automatically when title, artist and length agree and the
+    /// pairing is unique on both sides (otherwise such pairs are suggestions).
+    pub auto_metadata: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,12 +113,26 @@ fn corroborates(a: &Track, b: &Track) -> bool {
     true
 }
 
-fn norm_text(s: &Option<String>) -> Option<String> {
-    let s = s.as_deref()?.trim();
-    if s.is_empty() {
+/// Lower-cased, punctuation-insensitive text for metadata comparison.
+pub fn norm_text(s: &Option<String>) -> Option<String> {
+    let s = s.as_deref()?;
+    let mut out = String::with_capacity(s.len());
+    let mut space = false;
+    for c in s.chars().flat_map(|c| c.to_lowercase()) {
+        if c.is_alphanumeric() {
+            if space && !out.is_empty() {
+                out.push(' ');
+            }
+            space = false;
+            out.push(c);
+        } else {
+            space = true;
+        }
+    }
+    if out.is_empty() {
         None
     } else {
-        Some(s.to_lowercase())
+        Some(out)
     }
 }
 
@@ -121,6 +145,16 @@ pub fn reconcile(
     dj: &LibrarySnapshot,
     existing: &[TrackMapping],
     hasher: &mut dyn ContentHasher,
+) -> MatchReport {
+    reconcile_with(rb, dj, existing, hasher, MatchOptions::default())
+}
+
+pub fn reconcile_with(
+    rb: &LibrarySnapshot,
+    dj: &LibrarySnapshot,
+    existing: &[TrackMapping],
+    hasher: &mut dyn ContentHasher,
+    opts: MatchOptions,
 ) -> MatchReport {
     let mut report = MatchReport::default();
     let mut used_rb: BTreeSet<String> = BTreeSet::new();
@@ -295,7 +329,12 @@ pub fn reconcile(
         }
     }
 
-    // 4. Metadata suggestions.
+    // 4. Metadata: title + artist + length. Unique pairs are matched when the
+    // option is on; everything else is a suggestion for the user to confirm.
+    let close = |a: &Track, b: &Track| match (a.duration_ms, b.duration_ms) {
+        (Some(x), Some(y)) => x.abs_diff(y) <= DURATION_TOLERANCE_MS,
+        _ => false,
+    };
     let mut dj_by_meta: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
     for t in dj
         .tracks
@@ -306,25 +345,53 @@ pub fn reconcile(
             dj_by_meta.entry((ti, ar)).or_default().push(t);
         }
     }
+    let mut candidates: Vec<(&Track, Vec<&Track>)> = Vec::new();
+    let mut dj_claims: HashMap<&str, usize> = HashMap::new();
     for a in rb
         .tracks
         .values()
         .filter(|t| !t.deleted && !used_rb.contains(&t.native_id))
     {
         if let (Some(ti), Some(ar)) = (norm_text(&a.title), norm_text(&a.artist)) {
-            for b in dj_by_meta.get(&(ti, ar)).into_iter().flatten() {
-                let close = match (a.duration_ms, b.duration_ms) {
-                    (Some(x), Some(y)) => x.abs_diff(y) <= DURATION_TOLERANCE_MS,
-                    _ => false,
-                };
-                if close {
-                    report.suggestions.push(Suggestion {
-                        rekordbox: a.native_id.clone(),
-                        djay: b.native_id.clone(),
-                        reason: "same title, artist and duration (confirm manually)".into(),
-                    });
-                }
+            let hits: Vec<&Track> = dj_by_meta
+                .get(&(ti, ar))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|b| close(a, b))
+                .collect();
+            for b in &hits {
+                *dj_claims.entry(b.native_id.as_str()).or_default() += 1;
             }
+            if !hits.is_empty() {
+                candidates.push((a, hits));
+            }
+        }
+    }
+    for (a, hits) in candidates {
+        let unique = hits.len() == 1 && dj_claims.get(hits[0].native_id.as_str()) == Some(&1);
+        if unique && opts.auto_metadata && !used_dj.contains(&hits[0].native_id) {
+            used_rb.insert(a.native_id.clone());
+            used_dj.insert(hits[0].native_id.clone());
+            report.pairs.push(TrackMapping {
+                canonical_id: Uuid::new_v4(),
+                rekordbox: Some(a.native_id.clone()),
+                djay: Some(hits[0].native_id.clone()),
+                verified: false,
+                method: MatchMethod::Metadata,
+            });
+            continue;
+        }
+        for b in hits {
+            report.suggestions.push(Suggestion {
+                rekordbox: a.native_id.clone(),
+                djay: b.native_id.clone(),
+                reason: if unique {
+                    "same title, artist and length".into()
+                } else {
+                    "same title, artist and length, but more than one candidate".into()
+                },
+            });
         }
     }
 
@@ -471,5 +538,43 @@ mod tests {
         let r = reconcile(&rb, &dj, &[], &mut NoHasher);
         assert!(r.pairs.is_empty());
         assert_eq!(r.suggestions.len(), 1);
+    }
+
+    #[test]
+    fn metadata_pairs_only_unique_matches_when_enabled() {
+        let mk = |id: &str, title: &str, dur: u64| {
+            let mut t = track(id, None, dur, 0);
+            t.title = Some(title.into());
+            t
+        };
+        let rb = snap(
+            Side::Rekordbox,
+            vec![
+                mk("1", "Song (Extended Mix)", 300_000),
+                mk("2", "Dup", 100_000),
+                mk("3", "Dup", 100_500),
+            ],
+        );
+        let dj = snap(
+            Side::Djay,
+            vec![
+                mk("a", "song  extended mix", 301_000),
+                mk("b", "Dup", 100_000),
+            ],
+        );
+        let r = reconcile_with(
+            &rb,
+            &dj,
+            &[],
+            &mut NoHasher,
+            MatchOptions {
+                auto_metadata: true,
+            },
+        );
+        assert_eq!(r.pairs.len(), 1);
+        assert_eq!(r.pairs[0].rekordbox.as_deref(), Some("1"));
+        assert_eq!(r.pairs[0].method, MatchMethod::Metadata);
+        // "Dup" has two rekordbox candidates: suggestions, not pairs.
+        assert_eq!(r.suggestions.len(), 2);
     }
 }

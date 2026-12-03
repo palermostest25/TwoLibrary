@@ -98,60 +98,40 @@ struct LibrariesView: View {
 
 struct SyncView: View {
     @EnvironmentObject var model: AppModel
+    @State private var selected: Set<String> = []
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Sync rekordbox and djay").font(.title2.bold())
-                    Spacer()
-                    Button { Task { await model.copyDiagnostics() } } label: { Label(model.diagnosticsCopied ? "Diagnostics copied" : "Copy diagnostics", systemImage: "doc.on.clipboard") }
-                        .help("Copies a report of how both libraries are structured (no passphrases, no cue data) to send to the developer")
-                    Button { Task { await model.planSync() } } label: { Label("Compare now", systemImage: "arrow.triangle.2.circlepath") }
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader(title: "Sync", subtitle: "Hot cues, loops and playlists between rekordbox and djay Pro. Every write is backed up first.") {
+                    Menu {
+                        Button { Task { await model.copyDiagnostics() } } label: { Label(model.diagnosticsCopied ? "Diagnostics copied" : "Copy diagnostics", systemImage: "doc.on.clipboard") }
+                        Button { model.exportXML(from: "djay") } label: { Label("Export djay as rekordbox XML…", systemImage: "square.and.arrow.up") }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                 }
-                Text("TwoLibrary compares hot cues, loops and playlists in both apps. Close the app that will receive changes first; every write makes a verified backup.")
-                    .foregroundStyle(.secondary)
-                if let r = model.syncResult {
-                    Card(title: r.failed.isEmpty ? "Changes written" : "Some changes were not written", symbol: r.failed.isEmpty ? "checkmark.circle" : "exclamationmark.triangle") {
-                        Text("\(r.applied.count) changes written to \(r.sides_written.isEmpty ? "nothing" : r.sides_written.joined(separator: " and ")).")
-                        ForEach(r.failed, id: \.self) { f in Text(f.joined(separator: ": ")).foregroundStyle(.red).font(.callout) }
-                        if !r.backups.isEmpty { Text("Backups: \(r.backups.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                    }
-                }
+
+                directionStrip
+
+                if let r = model.syncResult { resultCard(r) }
+
                 if let p = model.syncPlan {
-                    FoundCard(scan: p.scan)
-                    Card(title: p.ops_view.isEmpty ? (p.scan.matched == 0 ? "Nothing to compare yet" : "No differences in the \(p.scan.matched) shared tracks") : "\(p.ops_view.count) changes ready", symbol: "list.bullet") {
-                        ForEach(p.ops_view) { o in
-                            HStack(alignment: .top) {
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                VStack(alignment: .leading) {
-                                    Text("\(o.target == "djay" ? "djay" : "rekordbox"): \(o.summary)")
-                                    Text(o.reason).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        HStack {
-                            Spacer()
-                            Button(p.ops_view.isEmpty ? "Save this as in sync" : "Write \(p.ops_view.count) changes") { Task { await model.applySync() } }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(model.busy != nil)
+                    matchingCard(p.scan)
+                    if p.first_sync == true && !p.plan.conflicts.isEmpty && (model.config?.direction ?? "both") == "both" {
+                        firstSyncCard(p)
+                    } else if !p.plan.conflicts.isEmpty {
+                        Card(title: "\(p.plan.conflicts.count) conflicts", symbol: "exclamationmark.triangle.fill", tint: .orange) {
+                            Text("Some cues or playlists were changed differently in both apps since the last sync. Pick a version on the Conflicts page; everything else can sync now.")
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    if !p.plan.conflicts.isEmpty {
-                        Card(title: "\(p.plan.conflicts.count) conflicts", symbol: "exclamationmark.triangle") {
-                            ForEach(p.plan.conflicts) { c in Text(c.description) }
-                            HStack {
-                                Text("Before the first sync you can pick which app wins:").font(.callout)
-                                Button("Use rekordbox") { Task { await model.planSync(initialSource: "rekordbox") } }
-                                Button("Use djay") { Task { await model.planSync(initialSource: "djay") } }
-                            }
-                        }
-                    }
+                    changesCard(p)
                     if !p.plan.blocked.isEmpty || !p.plan.held.isEmpty {
-                        Card(title: "Waiting", symbol: "clock") {
-                            ForEach(p.plan.blocked + p.plan.held) { b in
+                        Card(title: "Not written (\(p.plan.blocked.count + p.plan.held.count))", symbol: "pause.circle") {
+                            ForEach((p.plan.blocked + p.plan.held).prefix(100)) { b in
                                 VStack(alignment: .leading) {
-                                    Text("\(b.target): \(b.summary)")
+                                    Text("\(b.target == "djay" ? "djay" : "rekordbox"): \(b.summary)")
                                     Text(b.reason).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -159,16 +139,256 @@ struct SyncView: View {
                     }
                     if !p.plan.notes.isEmpty {
                         DisclosureGroup("Details (\(p.plan.notes.count))") {
-                            ForEach(p.plan.notes, id: \.self) { Text($0).font(.caption) }
+                            ForEach(p.plan.notes, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
                         }
+                        .padding(.horizontal, 4)
                     }
                 } else if model.syncResult == nil {
-                    Text("Press Compare now to see what differs.").foregroundStyle(.secondary)
+                    Card(title: "Not compared yet", symbol: "arrow.triangle.2.circlepath") {
+                        Text("Compare both libraries to see what would change. Nothing is written until you press Sync.").foregroundStyle(.secondary)
+                        Button("Compare now") { Task { await model.planSync() } }.primaryAction()
+                    }
                 }
             }
-            .padding(20)
+            .padding(24)
+            .glassGroup()
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { Task { await model.planSync() } } label: { Label("Compare", systemImage: "arrow.clockwise") }
+                    .help("Read both libraries again and compare")
+            }
         }
         .task { if model.syncPlan == nil { await model.planSync() } }
+        .onChange(of: model.syncPlan?.plan.plan_id) { _ in
+            // Pre-select suggestions that are the only candidate on both sides.
+            let rows = model.syncPlan?.scan.suggestion_list ?? []
+            selected = Set(rows.filter { !$0.reason.contains("more than one") }.map(\.id))
+        }
+    }
+
+    // MARK: direction
+
+    var direction: String { model.config?.direction ?? "both" }
+
+    var directionStrip: some View {
+        HStack(spacing: 14) {
+            sideTile("rekordbox", summary: model.syncPlan?.scan.rekordbox, running: model.status.rekordbox_running, tint: .blue, receives: direction != "rekordbox_to_djay")
+            VStack(spacing: 8) {
+                directionButton("both", "Both ways", "arrow.left.arrow.right")
+                directionButton("rekordbox_to_djay", "rekordbox → djay", "arrow.right")
+                directionButton("djay_to_rekordbox", "djay → rekordbox", "arrow.left")
+            }
+            .frame(width: 190)
+            sideTile("djay", summary: model.syncPlan?.scan.djay, running: model.status.djay_running, tint: .purple, receives: direction != "djay_to_rekordbox")
+        }
+    }
+
+    func directionButton(_ value: String, _ title: String, _ symbol: String) -> some View {
+        let on = direction == value
+        return Button { Task { await model.setDirection(value) } } label: {
+            Label(title, systemImage: symbol)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .foregroundStyle(on ? Color.white : Color.primary)
+                .background {
+                    if on { Capsule().fill(Color.accentColor) }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassPanel(cornerRadius: 20, interactive: true)
+        .help(value == "both" ? "Changes made in either app go to the other" : "Only changes made in the first app are copied; it also wins the first comparison")
+    }
+
+    func sideTile(_ side: String, summary: SideSummary?, running: Bool?, tint: Color, receives: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: side == "djay" ? "opticaldisc" : "music.note").font(.title2).foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(side == "djay" ? "djay Pro" : "rekordbox").font(.title3.weight(.semibold))
+                    Text(summary?.app_version.map { "Version \($0)" } ?? " ").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle().fill(running == true ? Color.orange : Color.green).frame(width: 8, height: 8)
+                    Text(running == true ? "Open" : "Closed").font(.caption)
+                }
+            }
+            HStack(spacing: 22) {
+                Stat(value: summary?.tracks ?? 0, label: "tracks")
+                Stat(value: summary?.cues ?? 0, label: "cues")
+                Stat(value: summary?.playlists ?? 0, label: "playlists")
+            }
+            if running == true && receives {
+                Label("Quit \(side == "djay" ? "djay" : "rekordbox") before syncing so it can receive changes", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassPanel(tint: tint)
+    }
+
+    // MARK: matching
+
+    func matchingCard(_ scan: ScanSummary) -> some View {
+        Card(title: "Tracks in both apps", symbol: "link") {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(scan.matched.formatted()).font(.system(size: 34, weight: .semibold)).monospacedDigit()
+                VStack(alignment: .leading) {
+                    Text("matched").font(.headline)
+                    if !scan.matchedBreakdown.isEmpty { Text(scan.matchedBreakdown).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(scan.unmatched_rekordbox.formatted()) only in rekordbox").font(.caption).foregroundStyle(.secondary)
+                    Text("\(scan.unmatched_djay.formatted()) only in djay").font(.caption).foregroundStyle(.secondary)
+                    Text("\(scan.playlists_paired) playlists paired").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Also match tracks with the same title, artist and length (for files stored in different places)", isOn: Binding(
+                get: { model.config?.match_by_metadata ?? true },
+                set: { v in Task { await model.setMatchByMetadata(v) } }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            if let e = scan.explanation {
+                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
+            }
+            let rows = scan.suggestion_list ?? []
+            if !rows.isEmpty {
+                Divider()
+                HStack {
+                    Text("\(rows.count) possible matches — check the ones that are the same recording").font(.subheadline.weight(.medium))
+                    Spacer()
+                    Button("Select all") { selected = Set(rows.map(\.id)) }.controlSize(.small)
+                    Button("Select none") { selected = [] }.controlSize(.small)
+                    Button("Pair \(selected.count)") { Task { await model.pair(rows.filter { selected.contains($0.id) }) } }
+                        .primaryAction()
+                        .controlSize(.regular)
+                        .disabled(selected.isEmpty)
+                }
+                VStack(spacing: 4) {
+                    ForEach(rows.prefix(300)) { r in
+                        Toggle(isOn: Binding(get: { selected.contains(r.id) }, set: { v in if v { selected.insert(r.id) } else { selected.remove(r.id) } })) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("rekordbox  \(r.rekordbox_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Text("djay       \(r.djay_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                if r.reason.contains("more than one") { Text(r.reason).font(.caption2).foregroundStyle(.orange) }
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+            }
+            if !scan.sample_unmatched_rekordbox.isEmpty || !scan.sample_unmatched_djay.isEmpty {
+                DisclosureGroup("Examples of tracks only in one app") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(scan.sample_unmatched_rekordbox, id: \.self) { Text("rekordbox: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                        ForEach(scan.sample_unmatched_djay, id: \.self) { Text("djay: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                    }
+                }
+            }
+            let warnings = scan.rekordbox.warnings.map { "rekordbox: \($0)" } + scan.djay.warnings.map { "djay: \($0)" }
+            if !warnings.isEmpty {
+                DisclosureGroup("Notes from reading the libraries (\(warnings.count))") {
+                    ForEach(warnings, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                }
+            }
+        }
+    }
+
+    // MARK: first sync
+
+    func firstSyncCard(_ p: SidePlanResult) -> some View {
+        Card(title: "First sync: which app's cues win?", symbol: "flag.checkered", tint: .orange) {
+            Text("\(p.plan.conflicts.count) cues or playlists differ between the apps. For this first sync, choose the app whose version should be copied over. After this, TwoLibrary only copies what changed.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Button { Task { await model.planSync(initialSource: "rekordbox") } } label: { Label("rekordbox wins", systemImage: "music.note") }
+                    .primaryAction()
+                Button { Task { await model.planSync(initialSource: "djay") } } label: { Label("djay wins", systemImage: "opticaldisc") }
+                    .primaryAction()
+                Spacer()
+                Text("or decide each one on the Conflicts page").font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Show the differences") {
+                ForEach(p.plan.conflicts.prefix(200)) { c in Text(c.description).font(.caption) }
+            }
+        }
+    }
+
+    // MARK: changes
+
+    func changesCard(_ p: SidePlanResult) -> some View {
+        let intoRB = p.ops_view.filter { $0.target != "djay" }
+        let intoDJ = p.ops_view.filter { $0.target == "djay" }
+        let title = p.ops_view.isEmpty
+            ? (p.scan.matched == 0 ? "Nothing to sync yet" : "Everything is in sync")
+            : "\(p.ops_view.count.formatted()) changes ready"
+        return Card(title: title, symbol: p.ops_view.isEmpty ? "checkmark.circle" : "square.and.arrow.down.on.square", tint: p.ops_view.isEmpty ? .green : .accentColor) {
+            if p.ops_view.isEmpty {
+                Text(p.scan.matched == 0
+                     ? "No track is in both apps yet, so there is nothing to copy. Pair tracks above, or check that both apps use the same music files."
+                     : "The \(p.scan.matched.formatted()) shared tracks have the same cues and playlists in both apps.")
+                    .foregroundStyle(.secondary)
+            }
+            if !intoRB.isEmpty { opsGroup("Into rekordbox", intoRB) }
+            if !intoDJ.isEmpty { opsGroup("Into djay Pro", intoDJ) }
+            HStack {
+                if let w = writeBlocker(p) {
+                    Label(w, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                }
+                Spacer()
+                if p.ops_view.isEmpty {
+                    if p.scan.matched > 0 {
+                        Button("Remember as in sync") { Task { await model.applySync() } }.secondaryAction().disabled(model.busy != nil)
+                    }
+                } else {
+                    Button { Task { await model.applySync() } } label: { Label("Sync \(p.ops_view.count.formatted()) changes", systemImage: "arrow.triangle.2.circlepath") }
+                        .primaryAction()
+                        .disabled(model.busy != nil || writeBlocker(p) != nil)
+                }
+            }
+        }
+    }
+
+    func writeBlocker(_ p: SidePlanResult) -> String? {
+        if model.config?.experimental_writes == false && model.config?.writes_consented == false {
+            return "Writing is turned off in Settings."
+        }
+        let targets = Set(p.ops_view.map { $0.target == "djay" ? "djay" : "rekordbox" })
+        if targets.contains("rekordbox") && model.status.rekordbox_running == true { return "Quit rekordbox first." }
+        if targets.contains("djay") && model.status.djay_running == true { return "Quit djay Pro first." }
+        return nil
+    }
+
+    func opsGroup(_ title: String, _ ops: [OpView]) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(ops.prefix(250)) { o in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(o.summary)
+                        Text(o.reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if ops.count > 250 { Text("and \((ops.count - 250).formatted()) more").foregroundStyle(.secondary) }
+            }
+            .padding(.top, 4)
+        } label: {
+            Text("\(title) — \(ops.count.formatted())").font(.subheadline.weight(.semibold))
+        }
+    }
+
+    func resultCard(_ r: SyncApplyReport) -> some View {
+        Card(title: r.failed.isEmpty ? "Sync complete" : "Some changes were not written", symbol: r.failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", tint: r.failed.isEmpty ? .green : .orange) {
+            Text("\(r.applied.count) changes written to \(r.sides_written.isEmpty ? "nothing" : r.sides_written.joined(separator: " and ")).")
+            ForEach(r.failed, id: \.self) { f in Text(f.joined(separator: ": ")).foregroundStyle(.red).font(.callout) }
+            if !r.backups.isEmpty { Text("Backup: \(r.backups.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+            Button("Compare again") { Task { await model.planSync() } }.secondaryAction()
+        }
     }
 }
 
@@ -176,18 +396,23 @@ struct ConflictsView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Conflicts").font(.title2.bold())
-            Text("The same cue or playlist was changed differently in both apps. Choose which version to keep; it is written the next time you sync.").foregroundStyle(.secondary)
+            PageHeader(title: "Conflicts", subtitle: "The same cue or playlist was changed differently in both apps. Choose which version to keep; it is written the next time you sync.")
             if model.conflicts.isEmpty {
                 Label("No conflicts", systemImage: "checkmark.circle").foregroundStyle(.green)
                 Spacer()
             } else {
-                List(model.conflicts) { c in
-                    HStack {
-                        Text(c.conflict.description)
-                        Spacer()
-                        Button("Keep rekordbox") { Task { await model.resolve(c.id, keep: "rekordbox") } }
-                        Button("Keep djay") { Task { await model.resolve(c.id, keep: "djay") } }
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(model.conflicts) { c in
+                            HStack {
+                                Text(c.conflict.description)
+                                Spacer()
+                                Button("Keep rekordbox") { Task { await model.resolve(c.id, keep: "rekordbox") } }.secondaryAction()
+                                Button("Keep djay") { Task { await model.resolve(c.id, keep: "djay") } }.secondaryAction()
+                            }
+                            .padding(12)
+                            .glassPanel(cornerRadius: 14)
+                        }
                     }
                 }
             }
@@ -203,8 +428,7 @@ struct BackupsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Backups").font(.title2.bold())
-            Text("TwoLibrary backs up a library before every write. Restoring puts that copy back (the app must be closed); your current files are saved first.").foregroundStyle(.secondary)
+            PageHeader(title: "Backups", subtitle: "TwoLibrary backs up a library before every write. Restoring puts that copy back (the app must be closed); your current files are saved first.")
             if model.backups.isEmpty {
                 Text("No backups yet — they appear after the first write.").foregroundStyle(.secondary)
                 Spacer()
@@ -242,6 +466,7 @@ struct SettingsView: View {
         Form {
             if let c = model.config {
                 Section("Sync") {
+                    Toggle("Match tracks by title, artist and length when file locations differ", isOn: Binding(get: { c.match_by_metadata ?? true }, set: { v in Task { await model.setConfig(["match_by_metadata": v]) } }))
                     Toggle("Write changes to rekordbox and djay (testing mode)", isOn: Binding(get: { c.experimental_writes }, set: { v in Task { await model.setConfig(["experimental_writes": v]) } }))
                     Toggle("Sync automatically when an app quits", isOn: Binding(get: { c.auto_sync }, set: { v in Task { await model.setConfig(["auto_sync": v]) } }))
                     Picker("Direction", selection: Binding(get: { c.direction }, set: { v in Task { await model.setConfig(["direction": v]) } })) {
@@ -279,6 +504,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .task { await model.refreshConfig() }
     }
 }
@@ -300,54 +526,5 @@ struct MenuBarContent: View {
         Toggle("Performance Lock", isOn: Binding(get: { model.config?.performance_lock ?? false }, set: { v in Task { await model.setConfig(["performance_lock": v]) } }))
         Divider()
         Button("Quit TwoLibrary") { model.stopAgent(); NSApp.terminate(nil) }.keyboardShortcut("q")
-    }
-}
-
-/// What TwoLibrary read from each app and how the two libraries lined up.
-struct FoundCard: View {
-    let scan: ScanSummary
-
-    var body: some View {
-        Card(title: "What TwoLibrary found", symbol: "magnifyingglass") {
-            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 4) {
-                GridRow {
-                    Text("")
-                    Text("Tracks").bold()
-                    Text("Cues").bold()
-                    Text("Playlists").bold()
-                }
-                GridRow {
-                    Text("rekordbox \(scan.rekordbox.app_version ?? "")")
-                    Text("\(scan.rekordbox.tracks)")
-                    Text("\(scan.rekordbox.cues)")
-                    Text("\(scan.rekordbox.playlists)")
-                }
-                GridRow {
-                    Text("djay \(scan.djay.app_version ?? "")")
-                    Text("\(scan.djay.tracks)")
-                    Text("\(scan.djay.cues)")
-                    Text("\(scan.djay.playlists)")
-                }
-            }
-            .monospacedDigit()
-            Text("\(scan.matched) tracks are in both apps · \(scan.playlists_paired) playlists paired · \(scan.unmatched_rekordbox) only in rekordbox · \(scan.unmatched_djay) only in djay" + (scan.ambiguous > 0 ? " · \(scan.ambiguous) ambiguous" : ""))
-            if let e = scan.explanation {
-                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            if !scan.sample_unmatched_rekordbox.isEmpty || !scan.sample_unmatched_djay.isEmpty {
-                DisclosureGroup("Examples of tracks that did not match") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(scan.sample_unmatched_rekordbox, id: \.self) { Text("rekordbox: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
-                        ForEach(scan.sample_unmatched_djay, id: \.self) { Text("djay: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
-                    }
-                }
-            }
-            let warnings = scan.rekordbox.warnings.map { "rekordbox: \($0)" } + scan.djay.warnings.map { "djay: \($0)" }
-            if !warnings.isEmpty {
-                DisclosureGroup("Warnings (\(warnings.count))") {
-                    ForEach(warnings, id: \.self) { Text($0).font(.caption) }
-                }
-            }
-        }
     }
 }

@@ -103,16 +103,37 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
             if let Some(v) = a.get("initial_playlists").filter(|v| !v.is_null()) {
                 o.initial_source_playlists = Some(side(v)?);
             }
+            let first_sync = {
+                let b = sess.store.baseline()?;
+                b.cues.is_empty() && b.playlists.is_empty()
+            };
             let (p, rep) = appsync::plan(&mut sess, o)?;
             let ops_view: Vec<Value> = p
                 .ops
                 .iter()
                 .map(|o| json!({"op_id": o.op_id, "target": o.target, "summary": o.action.summary(), "reason": o.reason}))
                 .collect();
-            json!({"plan": p, "scan": rep, "ops_view": ops_view})
+            json!({"plan": p, "scan": rep, "ops_view": ops_view, "first_sync": first_sync, "direction": sess.config.direction})
         }
         "sync_apply" => {
             serde_json::to_value(appsync::apply(&mut session(&r)?, &s(a, "plan_id")?)?)?
+        }
+        "pair_tracks" => {
+            let pairs: Vec<(String, String)> = a
+                .get("pairs")
+                .and_then(|v| v.as_array())
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|p| {
+                            Some((
+                                p.get("rekordbox")?.as_str()?.to_string(),
+                                p.get("djay")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({"paired": appsync::pair_tracks(&mut session(&r)?, &pairs)?})
         }
         "conflicts" => serde_json::to_value(session(&r)?.store.open_conflicts()?)?,
         "resolve_conflict" => {

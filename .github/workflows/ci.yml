@@ -35,11 +35,18 @@ jobs:
 
   package-macos:
     name: macOS app and DMG (universal)
-    runs-on: macos-15
+    # The macOS 26 SDK (Xcode 26) is needed for Liquid Glass; the app still
+    # runs on macOS 13 and later.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Select the newest Xcode
+        run: |
+          X="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          if [[ -n "$X" ]]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version; swift --version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin

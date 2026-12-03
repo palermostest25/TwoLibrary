@@ -61,6 +61,10 @@ enum Cmd {
     },
     /// Show the current sync state.
     Status,
+    /// Create small demo libraries in DIR and use them (try TwoLibrary
+    /// without touching your real libraries).
+    #[command(hide = true)]
+    Demo { dir: PathBuf },
     /// List or resolve conflicts.
     Conflicts {
         #[command(subcommand)]
@@ -498,6 +502,13 @@ fn run(cli: Cli) -> Result<(), AppError> {
                     });
                 }
             }
+        }
+        Cmd::Demo { dir } => {
+            let mut sess = Session::open(paths)?;
+            twolibrary_app::demo::create(&mut sess, &dir)?;
+            out.emit(&serde_json::json!({"dir": dir}), || {
+                format!("demo libraries created in {}", dir.display())
+            });
         }
         Cmd::Status => {
             let mut sess = Session::open(paths)?;

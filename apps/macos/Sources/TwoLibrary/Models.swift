@@ -58,6 +58,7 @@ struct Config: Codable, Equatable {
     var create_missing_playlists: Bool
     var backup_retention_days: Int
     var start_at_login: Bool
+    var match_by_metadata: Bool?
 }
 
 // MARK: USB
@@ -269,12 +270,33 @@ struct ScanSummary: Decodable {
     var sample_unmatched_rekordbox: [String]
     var sample_unmatched_djay: [String]
     var explanation: String?
+    var matched_by: [String: Int]?
+    var suggestion_list: [SuggestionRow]?
+
+    /// "3,900 by file · 200 by title, artist and length · 23 confirmed by you"
+    var matchedBreakdown: String {
+        let names = ["existing_mapping": "from earlier syncs", "exact_path": "by file location", "content_hash": "by identical audio", "metadata": "by title, artist and length", "user_confirmed": "confirmed by you"]
+        return (matched_by ?? [:]).sorted { $0.value > $1.value }
+            .map { "\($0.value.formatted()) \(names[$0.key] ?? $0.key)" }
+            .joined(separator: " · ")
+    }
+}
+
+struct SuggestionRow: Decodable, Identifiable, Hashable {
+    var rekordbox: String
+    var djay: String
+    var rekordbox_label: String
+    var djay_label: String
+    var reason: String
+    var id: String { rekordbox + "|" + djay }
 }
 
 struct SidePlanResult: Decodable {
     var plan: SyncPlan
     var ops_view: [OpView]
     var scan: ScanSummary
+    var first_sync: Bool?
+    var direction: String?
 }
 
 struct SyncApplyReport: Decodable {

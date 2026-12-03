@@ -230,6 +230,14 @@ pub fn report(sess: &mut Session) -> String {
                 if let Err(e) = djay_inventory(&c, &mut out) {
                     let _ = writeln!(out, "  error: {e}");
                 }
+                match twolibrary_djay::library::detect_collections(&c) {
+                    Ok(cols) => {
+                        let _ = writeln!(out, "\nrecognised collections: {cols:#?}");
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "collection detection failed: {e}");
+                    }
+                }
             }
             Err(e) => {
                 let _ = writeln!(out, "  cannot open: {e}");
@@ -253,8 +261,8 @@ pub fn report(sess: &mut Session) -> String {
             }
             let _ = writeln!(
                 out,
-                "matched {}, ambiguous {}, suggestions {}, unmatched rekordbox {}, unmatched djay {}, playlists paired {}",
-                r.matched, r.ambiguous, r.suggestions, r.unmatched_rekordbox, r.unmatched_djay, r.playlists_paired
+                "matched {} {:?}, ambiguous {}, suggestions {}, unmatched rekordbox {}, unmatched djay {}, playlists paired {}",
+                r.matched, r.matched_by, r.ambiguous, r.suggestions, r.unmatched_rekordbox, r.unmatched_djay, r.playlists_paired
             );
             for x in &r.sample_unmatched_rekordbox {
                 let _ = writeln!(out, "  rekordbox only: {x}");

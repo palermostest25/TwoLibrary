@@ -8,6 +8,7 @@
 
 pub mod browse;
 pub mod config;
+pub mod demo;
 pub mod diagnostics;
 pub mod doctor;
 pub mod keys;

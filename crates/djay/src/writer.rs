@@ -10,7 +10,7 @@
 //! **No capability is enabled in the shipped registry**, so in production
 //! every djay write is blocked until a real-app validation is recorded.
 
-use crate::library::{self, cues_of, CUE_FIELDS, PLAYLISTS, PLAYLIST_ITEMS, TITLE_IDS, USER_DATA};
+use crate::library::{self, cues_of, Collections, CUE_FIELDS};
 use crate::tsaf::{self, Document, Object, Value};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,9 +46,21 @@ pub struct DjayWriteSetup<'a> {
 
 #[derive(Debug, Clone)]
 pub struct DjayApplied {
-    pub journal: WriteJournal,
+    /// `None` when every operation was skipped.
+    pub journal: Option<WriteJournal>,
+    /// Operations left out, with the reason (op id, reason).
+    pub skipped: Vec<(String, String)>,
     /// Native ids of playlists created, by canonical id.
     pub created: BTreeMap<Uuid, String>,
+}
+
+thread_local! {
+    /// Collections of the library being written (detected per apply).
+    static COLS: std::cell::RefCell<Collections> = std::cell::RefCell::new(Collections::default());
+}
+
+fn cols() -> Collections {
+    COLS.with(|c| c.borrow().clone())
 }
 
 fn pre(msg: impl Into<String>) -> TxnError {
@@ -170,15 +182,45 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
             }
         }
     }
-    let mut doc = match load_doc(conn, USER_DATA, key)? {
+    let mut doc = match load_doc(conn, &cols().user_data, key)? {
         Some(d) => d,
         None => {
             if changes.iter().any(|c| c.before.is_some()) {
                 return Err(pre(format!("cue record for {key} disappeared")));
             }
             // Build a record from this track's own title id (as djay does).
-            let tid = load_doc(conn, TITLE_IDS, key)?
-                .ok_or_else(|| pre(format!("track {key} has no title record")))?;
+            let c = cols();
+            let mut tid = None;
+            for coll in &c.title_ids {
+                if let Some(d) = load_doc(conn, coll, key)? {
+                    tid = Some(d);
+                    break;
+                }
+            }
+            if tid.is_none() {
+                for coll in &c.locations {
+                    let embedded = load_doc(conn, coll, key)?.and_then(|d| {
+                        d.root
+                            .as_object()?
+                            .get("titleIDs")?
+                            .as_items()?
+                            .first()
+                            .cloned()
+                    });
+                    if let Some(root) = embedded {
+                        tid = Some(Document {
+                            version: (3, 3),
+                            root,
+                        });
+                        break;
+                    }
+                }
+            }
+            let tid = tid.ok_or_else(|| {
+                pre(format!(
+                    "djay has no title record for track {key}; play or analyse it in djay once, then sync again"
+                ))
+            })?;
             Document {
                 version: (3, 3),
                 root: Value::Object(Object {
@@ -266,12 +308,12 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
             items.push(Value::Str("cuePoints".into()));
         }
     }
-    store(conn, USER_DATA, key, &doc)
+    store(conn, &cols().user_data, key, &doc)
 }
 
 fn playlist_doc(conn: &Connection, id: &str) -> Result<Document, TxnError> {
-    let d =
-        load_doc(conn, PLAYLISTS, id)?.ok_or_else(|| pre(format!("playlist {id} disappeared")))?;
+    let d = load_doc(conn, &cols().playlists, id)?
+        .ok_or_else(|| pre(format!("playlist {id} disappeared")))?;
     let o = d
         .root
         .as_object()
@@ -296,8 +338,8 @@ fn current_entries(
     let mut out = Vec::new();
     for it in o.get("itemUUIDs").and_then(|v| v.as_items()).unwrap_or(&[]) {
         let u = it.as_str().ok_or_else(|| pre("non-string item uuid"))?;
-        let item =
-            load_doc(conn, PLAYLIST_ITEMS, u)?.ok_or_else(|| pre(format!("item {u} missing")))?;
+        let item = load_doc(conn, &cols().playlist_items, u)?
+            .ok_or_else(|| pre(format!("item {u} missing")))?;
         let io = item.root.as_object().ok_or_else(|| pre("item root"))?;
         if io.str("playlistUUID") != Some(id) {
             return Err(pre(format!("item {u} belongs to another playlist")));
@@ -344,9 +386,12 @@ fn set_entries(
         )));
     }
     for t in desired {
-        if load(conn, TITLE_IDS, t)?.is_none()
-            && load(conn, "localMediaItemLocations", t)?.is_none()
-        {
+        let c = cols();
+        let mut known = load(conn, &c.user_data, t)?.is_some();
+        for coll in c.title_ids.iter().chain(c.locations.iter()) {
+            known = known || load(conn, coll, t)?.is_some();
+        }
+        if !known {
             return Err(pre(format!("track {t} is not in the djay library")));
         }
     }
@@ -361,15 +406,15 @@ fn set_entries(
             Some(slot) => new_ids.push(slot.take().unwrap().0),
             None => {
                 let u = new_uuid();
-                store(conn, PLAYLIST_ITEMS, &u, &item_doc(&u, id, t))?;
-                touched.insert((PLAYLIST_ITEMS.into(), u.clone()));
+                store(conn, &cols().playlist_items, &u, &item_doc(&u, id, t))?;
+                touched.insert((cols().playlist_items, u.clone()));
                 new_ids.push(u);
             }
         }
     }
     for (u, _) in pool.into_iter().flatten() {
-        delete(conn, PLAYLIST_ITEMS, &u)?;
-        touched.insert((PLAYLIST_ITEMS.into(), u));
+        delete(conn, &cols().playlist_items, &u)?;
+        touched.insert((cols().playlist_items, u));
     }
     let o = d.root.as_object_mut().unwrap();
     let tag = match o.get("itemUUIDs") {
@@ -383,7 +428,7 @@ fn set_entries(
             items: new_ids.into_iter().map(Value::Str).collect(),
         },
     );
-    store(conn, PLAYLISTS, id, &d)
+    store(conn, &cols().playlists, id, &d)
 }
 
 /// Native ids the plan touches, for the unrelated-data digest.
@@ -394,7 +439,7 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
             Action::UpdateCues {
                 track_native_id, ..
             } => {
-                t.insert((USER_DATA.into(), track_native_id.clone()));
+                t.insert((cols().user_data, track_native_id.clone()));
             }
             Action::SetPlaylistEntries {
                 playlist_native_id: id,
@@ -404,10 +449,10 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
                 playlist_native_id: id,
                 ..
             } => {
-                t.insert((PLAYLISTS.into(), id.clone()));
-                if let Some(d) = load_doc(conn, PLAYLISTS, id)? {
+                t.insert((cols().playlists, id.clone()));
+                if let Some(d) = load_doc(conn, &cols().playlists, id)? {
                     for (u, _) in current_entries(conn, id, &d).unwrap_or_default() {
-                        t.insert((PLAYLIST_ITEMS.into(), u));
+                        t.insert((cols().playlist_items, u));
                     }
                 }
             }
@@ -419,7 +464,7 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
                 playlist_native_id: id,
                 ..
             } => {
-                t.insert((PLAYLISTS.into(), id.clone()));
+                t.insert((cols().playlists, id.clone()));
             }
             Action::CreatePlaylist { .. } => {}
         }
@@ -428,7 +473,7 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
 }
 
 pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, WriteError> {
-    let mine: Vec<&Op> = ops.iter().filter(|o| o.target == Side::Djay).collect();
+    let mut mine: Vec<&Op> = ops.iter().filter(|o| o.target == Side::Djay).collect();
     for op in &mine {
         let missing: Vec<String> = op
             .requires
@@ -460,6 +505,57 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
     // (the app is closed), extended with rows created during the write.
     let pre_conn =
         twolibrary_platform::sqlite::open_read_only(setup.db_path, None).map_err(TxnError::from)?;
+    let detected = library::detect_collections(&pre_conn).map_err(|e| pre(e.to_string()))?;
+    COLS.with(|c| *c.borrow_mut() = detected);
+    // Leave out what cannot be done in this library rather than failing the
+    // whole write: top-level playlists need the root container, which can
+    // only be learned from an existing playlist.
+    let root_known = root_parent(&pre_conn)?.is_some();
+    let mut left_out: BTreeMap<String, String> = BTreeMap::new();
+    for op in &mine {
+        match &op.action {
+            Action::CreatePlaylist { kind, .. } if *kind != PlaylistKind::Static => {
+                left_out.insert(
+                    op.op_id.clone(),
+                    "creating folders in djay is not supported yet".into(),
+                );
+            }
+            Action::CreatePlaylist {
+                parent_native_id: None,
+                ..
+            }
+            | Action::MovePlaylist {
+                desired_parent: None,
+                ..
+            } if !root_known => {
+                left_out.insert(op.op_id.clone(), "djay has no playlists yet, so TwoLibrary cannot tell where top-level playlists belong. Create any playlist in djay, then sync again.".into());
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let before = left_out.len();
+        for op in &mine {
+            if !left_out.contains_key(&op.op_id) {
+                if let Some(d) = op.depends_on.iter().find(|d| left_out.contains_key(*d)) {
+                    let why = format!("depends on {d}, which was left out");
+                    left_out.insert(op.op_id.clone(), why);
+                }
+            }
+        }
+        if left_out.len() == before {
+            break;
+        }
+    }
+    mine.retain(|o| !left_out.contains_key(&o.op_id));
+    let skipped: Vec<(String, String)> = left_out.into_iter().collect();
+    if mine.is_empty() {
+        return Ok(DjayApplied {
+            journal: None,
+            created: BTreeMap::new(),
+            skipped,
+        });
+    }
     let touched = std::cell::RefCell::new(touched_keys(&pre_conn, &mine)?);
     drop(pre_conn);
     let created: std::cell::RefCell<BTreeMap<Uuid, String>> = Default::default();
@@ -469,7 +565,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
             "database2" => match (&v.get(1), &v.get(2)) {
                 (Some(V::Text(c)), Some(V::Text(k))) => {
                     touched.borrow().contains(&(c.clone(), k.clone()))
-                        || ((c == PLAYLISTS || c == PLAYLIST_ITEMS)
+                        || ((*c == cols().playlists || *c == cols().playlist_items)
                             && created_or_new(&touched.borrow(), c, k))
                 }
                 _ => false,
@@ -510,7 +606,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                             return Err(pre("playlist was renamed since planning"));
                         }
                         o.set("name", Value::Str(desired.clone()));
-                        store(conn, PLAYLISTS, playlist_native_id, &d)?;
+                        store(conn, &cols().playlists, playlist_native_id, &d)?;
                     }
                     Action::MovePlaylist {
                         playlist_native_id,
@@ -531,7 +627,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                             .or(root)
                             .ok_or_else(|| pre("cannot determine the root folder"))?;
                         o.set("parentUUID", Value::Str(dest));
-                        store(conn, PLAYLISTS, playlist_native_id, &d)?;
+                        store(conn, &cols().playlists, playlist_native_id, &d)?;
                     }
                     Action::CreatePlaylist {
                         canonical,
@@ -568,8 +664,8 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                                 ],
                             }),
                         };
-                        store(conn, PLAYLISTS, &id, &doc)?;
-                        t.insert((PLAYLISTS.into(), id.clone()));
+                        store(conn, &cols().playlists, &id, &doc)?;
+                        t.insert((cols().playlists, id.clone()));
                         set_entries(conn, &id, &[], entries, &mut t)?;
                         created.borrow_mut().insert(*canonical, id);
                     }
@@ -590,16 +686,16 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         }
                         let children: i64 = conn.query_row(
                             "SELECT count(*) FROM database2 WHERE collection=?1 AND key != ?2 AND instr(data, ?3) > 0",
-                            params![PLAYLISTS, playlist_native_id, playlist_native_id.as_bytes()],
+                            params![cols().playlists, playlist_native_id, playlist_native_id.as_bytes()],
                             |r| r.get(0),
                         )?;
                         if children > 0 {
                             return Err(pre("playlist has children; not deleting"));
                         }
                         for (u, _) in cur {
-                            delete(conn, PLAYLIST_ITEMS, &u)?;
+                            delete(conn, &cols().playlist_items, &u)?;
                         }
-                        delete(conn, PLAYLISTS, playlist_native_id)?;
+                        delete(conn, &cols().playlists, playlist_native_id)?;
                     }
                 }
             }
@@ -611,8 +707,9 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
         |ro| verify_after(ro, &mine, &created.borrow()),
     )?;
     Ok(DjayApplied {
-        journal,
+        journal: Some(journal),
         created: created.into_inner(),
+        skipped,
     })
 }
 
@@ -627,7 +724,7 @@ fn root_parent(conn: &Connection) -> Result<Option<String>, TxnError> {
     let mut ids = BTreeSet::new();
     let mut st = conn.prepare("SELECT key, data FROM database2 WHERE collection=?1")?;
     let rows: Vec<(String, Vec<u8>)> = st
-        .query_map([PLAYLISTS], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([cols().playlists], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (k, b) in &rows {
         ids.insert(k.clone());

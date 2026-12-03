@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
     @Published var conflicts: [StoredConflict] = []
     @Published var backups: [BackupEntry] = []
     @Published var diagnosticsCopied = false
+    /// Which app wins where both have different cues at the first sync.
+    @Published var initialWinner: String?
 
     private var agent: UnsafeMutableRawPointer?
     private var observers: [NSObjectProtocol] = []
@@ -210,14 +212,34 @@ final class AppModel: ObservableObject {
     // MARK: sync
 
     func planSync(initialSource: String? = nil) async {
+        if let s = initialSource { initialWinner = s }
         var args: [String: Any] = [:]
-        if let s = initialSource {
+        if let s = initialWinner {
             args["initial_cues"] = s
             args["initial_playlists"] = s
         }
         syncResult = nil
         syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan", args) })
         await refreshConflicts()
+    }
+
+    func setDirection(_ d: String) async {
+        await setConfig(["direction": d])
+        await planSync()
+    }
+
+    func setMatchByMetadata(_ on: Bool) async {
+        await setConfig(["match_by_metadata": on])
+        await planSync()
+    }
+
+    /// Confirm suggested pairs (same title, artist and length).
+    func pair(_ rows: [SuggestionRow]) async {
+        let pairs = rows.map { ["rekordbox": $0.rekordbox, "djay": $0.djay] }
+        if await run("Pairing tracks…", { try Bridge.call("pair_tracks", ["pairs": pairs]) }) != nil {
+            libraries = [:]
+            await planSync()
+        }
     }
 
     /// Copy a structure report of both libraries to the clipboard.
@@ -236,6 +258,7 @@ final class AppModel: ObservableObject {
         if let r = await run("Writing changes (with backup)…", { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }) {
             syncResult = r
             syncPlan = nil
+            initialWinner = nil
             libraries = [:]
             await refreshStatus()
             await refreshBackups()

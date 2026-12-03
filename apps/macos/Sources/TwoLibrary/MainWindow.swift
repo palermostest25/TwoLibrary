@@ -66,8 +66,10 @@ struct MainWindow: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .pageBackground()
+            .navigationTitle((pane ?? .home).rawValue)
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 960, minHeight: 640)
         .alert("TwoLibrary", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -79,16 +81,16 @@ struct MainWindow: View {
 struct Card<Content: View>: View {
     let title: String
     let symbol: String
+    var tint: Color? = nil
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: symbol).font(.headline)
+            Label(title, systemImage: symbol).font(.headline).foregroundStyle(tint ?? .primary)
             content
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .glassPanel(tint: tint)
     }
 }
 
@@ -98,27 +100,40 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    Image(systemName: model.status.symbol).font(.system(size: 34)).foregroundStyle(model.status.tint)
-                    VStack(alignment: .leading) {
-                        Text(model.status.label).font(.title2.bold())
+            VStack(alignment: .leading, spacing: 18) {
+                // Status hero
+                HStack(spacing: 16) {
+                    Image(systemName: model.status.symbol)
+                        .font(.system(size: 44, weight: .medium))
+                        .foregroundStyle(model.status.tint)
+                        .symbolRenderingMode(.hierarchical)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.status.label).font(.largeTitle.weight(.semibold))
                         Text(model.status.message).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { Task { await model.refreshStatus() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Button { pane = .sync; Task { await model.planSync() } } label: {
+                        Label("Sync rekordbox ⇄ djay", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .primaryAction()
                 }
+                .padding(22)
+                .glassPanel(cornerRadius: 24, tint: model.status.tint)
+
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 16) {
                     AppCard(name: "rekordbox", side: "rekordbox", path: model.config?.rekordbox_db, running: model.status.rekordbox_running)
                     AppCard(name: "djay Pro", side: "djay", path: model.config?.djay_db, running: model.status.djay_running)
                 }
+
                 Card(title: "USB sticks", symbol: "externaldrive") {
                     if model.volumes.isEmpty {
-                        Text("Plug in a USB stick exported from djay Pro (OneLibrary). It appears here automatically.").foregroundStyle(.secondary)
+                        Text("Plug in a USB stick exported from djay Pro (OneLibrary). It appears here automatically, ready to convert for older Pioneer players.").foregroundStyle(.secondary)
                     } else {
                         ForEach(model.volumes) { v in
                             HStack {
-                                Image(systemName: v.converted ? "checkmark.seal.fill" : (v.has_onelibrary ? "externaldrive.fill" : "externaldrive")).foregroundStyle(v.converted ? .green : .accentColor)
+                                Image(systemName: v.converted ? "checkmark.seal.fill" : (v.has_onelibrary ? "externaldrive.fill" : "externaldrive"))
+                                    .font(.title2)
+                                    .foregroundStyle(v.converted ? .green : .accentColor)
                                 VStack(alignment: .leading) {
                                     Text(v.name).bold()
                                     Text(v.stateText).font(.caption).foregroundStyle(.secondary)
@@ -129,19 +144,28 @@ struct HomeView: View {
                                         pane = .usb
                                         Task { await model.select(volume: v.path) }
                                     }
+                                    .secondaryAction()
                                 }
                             }
                         }
                     }
                 }
                 HStack(spacing: 12) {
-                    Button { pane = .sync; Task { await model.planSync() } } label: { Label("Preview sync", systemImage: "arrow.triangle.2.circlepath") }
-                        .controlSize(.large)
-                    Button { model.switchTo("rekordbox") } label: { Label("Open rekordbox", systemImage: "arrow.right.circle") }
-                    Button { model.switchTo("djay") } label: { Label("Open djay Pro", systemImage: "arrow.right.circle") }
+                    Button { model.switchTo("rekordbox") } label: { Label("Switch to rekordbox", systemImage: "arrow.right.circle") }
+                        .secondaryAction()
+                        .help("Waits for djay to quit, syncs, then opens rekordbox")
+                    Button { model.switchTo("djay") } label: { Label("Switch to djay Pro", systemImage: "arrow.right.circle") }
+                        .secondaryAction()
+                        .help("Waits for rekordbox to quit, syncs, then opens djay Pro")
                 }
             }
-            .padding(20)
+            .padding(24)
+            .glassGroup()
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { Task { await model.refreshStatus(); await model.refreshVolumes() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+            }
         }
     }
 }
@@ -154,7 +178,7 @@ struct AppCard: View {
     let running: Bool?
 
     var body: some View {
-        Card(title: name, symbol: side == "djay" ? "opticaldisc" : "music.note") {
+        Card(title: name, symbol: side == "djay" ? "opticaldisc" : "music.note", tint: side == "djay" ? .purple : .blue) {
             if let p = path {
                 Text(p).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 HStack {

@@ -7,7 +7,9 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use twolibrary_core::compat::{CapabilitySet, CompatRegistry};
-use twolibrary_core::matching::{reconcile, ContentHasher, MatchReport, TrackMapping};
+use twolibrary_core::matching::{
+    reconcile_with, ContentHasher, MatchOptions, MatchReport, TrackMapping,
+};
 use twolibrary_core::model::{Availability, LibrarySnapshot, Side};
 use twolibrary_core::plan::Plan;
 use twolibrary_core::sync::{
@@ -226,8 +228,66 @@ pub struct ScanReport {
     pub sample_unmatched_djay: Vec<String>,
     /// Plain-language explanation when nothing could be compared.
     pub explanation: Option<String>,
+    /// Matched tracks by method (exact_path, content_hash, metadata, ...).
+    pub matched_by: BTreeMap<String, usize>,
+    /// Pairs the user can confirm (up to 500), with readable labels.
+    pub suggestion_list: Vec<SuggestionView>,
     #[serde(skip)]
     pub matches: MatchReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuggestionView {
+    pub rekordbox: String,
+    pub djay: String,
+    pub rekordbox_label: String,
+    pub djay_label: String,
+    pub reason: String,
+}
+
+fn label(s: &LibrarySnapshot, id: &str) -> String {
+    match s.tracks.get(id) {
+        Some(t) => {
+            let dur = t
+                .duration_ms
+                .map(|d| format!(" [{}:{:02}]", d / 60_000, (d / 1000) % 60))
+                .unwrap_or_default();
+            let loc = t
+                .local_path
+                .as_deref()
+                .map(|p| format!(" — {p}"))
+                .unwrap_or_default();
+            format!(
+                "{} — {}{dur}{loc}",
+                t.artist.as_deref().unwrap_or("?"),
+                t.title.as_deref().unwrap_or("?")
+            )
+        }
+        None => id.to_string(),
+    }
+}
+
+/// Record user-confirmed pairs (rekordbox id, djay id). Existing pairings of
+/// either track are replaced.
+pub fn pair_tracks(sess: &mut Session, pairs: &[(String, String)]) -> Result<usize> {
+    let existing = sess.store.track_mappings()?;
+    let mut maps = Vec::new();
+    for (rb, dj) in pairs {
+        let canonical = existing
+            .iter()
+            .find(|m| m.rekordbox.as_deref() == Some(rb) || m.djay.as_deref() == Some(dj))
+            .map(|m| m.canonical_id)
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        maps.push(TrackMapping {
+            canonical_id: canonical,
+            rekordbox: Some(rb.clone()),
+            djay: Some(dj.clone()),
+            verified: true,
+            method: twolibrary_core::matching::MatchMethod::UserConfirmed,
+        });
+    }
+    sess.store.save_track_mappings(&maps)?;
+    Ok(maps.len())
 }
 
 fn summary(s: &LibrarySnapshot, sess: &Session) -> SideSummary {
@@ -297,7 +357,15 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
     let dj = sess.read_side(Side::Djay)?;
     let existing = sess.store.track_mappings()?;
     let mut hasher = FileHasher { hashed: 0 };
-    let m = reconcile(&rb, &dj, &existing, &mut hasher);
+    let m = reconcile_with(
+        &rb,
+        &dj,
+        &existing,
+        &mut hasher,
+        MatchOptions {
+            auto_metadata: sess.config.match_by_metadata,
+        },
+    );
     // Persist pairs (existing ones are re-saved unchanged).
     sess.store.save_track_mappings(&m.pairs)?;
     let (pls, notes) = pair_playlists(&rb, &dj, &sess.store.playlist_mappings()?);
@@ -328,6 +396,26 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
         sample_unmatched_rekordbox: samples(&rb, &m.unmatched_rekordbox),
         sample_unmatched_djay: samples(&dj, &m.unmatched_djay),
         explanation: None,
+        matched_by: m.pairs.iter().fold(BTreeMap::new(), |mut acc, p| {
+            let k = serde_json::to_value(p.method)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default();
+            *acc.entry(k).or_insert(0) += 1;
+            acc
+        }),
+        suggestion_list: m
+            .suggestions
+            .iter()
+            .take(500)
+            .map(|x| SuggestionView {
+                rekordbox: x.rekordbox.clone(),
+                djay: x.djay.clone(),
+                rekordbox_label: label(&rb, &x.rekordbox),
+                djay_label: label(&dj, &x.djay),
+                reason: x.reason.clone(),
+            })
+            .collect(),
         matches: m,
     };
     let mut report = report;
@@ -414,8 +502,15 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
         let backup_root = sess.paths.backups(side.as_str());
         let journal_dir = sess.paths.journal_dir();
         std::fs::create_dir_all(&backup_root)?;
-        let result: std::result::Result<(String, BTreeMap<uuid::Uuid, String>), String> = match side
-        {
+        #[allow(clippy::type_complexity)]
+        let result: std::result::Result<
+            (
+                Option<String>,
+                BTreeMap<uuid::Uuid, String>,
+                Vec<(String, String)>,
+            ),
+            String,
+        > = match side {
             Side::Rekordbox => {
                 let db = sess.config.rekordbox_db_or_err()?.to_path_buf();
                 let key = sess.rb_key(&db)?;
@@ -431,7 +526,13 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
                     },
                     &ops,
                 )
-                .map(|j| (j.backup.dir.to_string_lossy().into_owned(), BTreeMap::new()))
+                .map(|j| {
+                    (
+                        Some(j.backup.dir.to_string_lossy().into_owned()),
+                        BTreeMap::new(),
+                        vec![],
+                    )
+                })
                 .map_err(|e| e.to_string())
             }
             Side::Djay => {
@@ -449,16 +550,24 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
                 )
                 .map(|a| {
                     (
-                        a.journal.backup.dir.to_string_lossy().into_owned(),
+                        a.journal
+                            .map(|j| j.backup.dir.to_string_lossy().into_owned()),
                         a.created,
+                        a.skipped,
                     )
                 })
                 .map_err(|e| e.to_string())
             }
         };
         match result {
-            Ok((backup, created)) => {
+            Ok((backup, created, skipped)) => {
                 for op in &ops {
+                    if let Some((_, why)) = skipped.iter().find(|(id, _)| *id == op.op_id) {
+                        sess.store
+                            .set_op_status(&plan.plan_id, &op.op_id, "failed", Some(why))?;
+                        failed.insert(op.op_id.clone(), why.clone());
+                        continue;
+                    }
                     sess.store
                         .set_op_status(&plan.plan_id, &op.op_id, "verified", None)?;
                     applied.push(op.op_id.clone());
@@ -466,8 +575,10 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
                 for (canonical, native) in created {
                     record_created(&mut playlists, canonical, side, native);
                 }
-                sides_written.push(side.as_str().to_string());
-                backups.push(backup);
+                if let Some(b) = backup {
+                    sides_written.push(side.as_str().to_string());
+                    backups.push(b);
+                }
             }
             Err(e) => {
                 for op in &ops {

@@ -12,6 +12,9 @@ public sealed partial class MainWindow : Window
     private string? _usbVolume;
     private UsbPlan? _usbPlan;
     private string? _syncPlanId;
+    private string? _initialWinner;
+    private bool _rbRunning, _djRunning, _loadingSync;
+    private static readonly string[] DirectionValues = { "both", "rekordbox_to_djay", "djay_to_rekordbox" };
     private LibraryData? _library;
     private List<UsbVolume> _volumes = new();
     private readonly Dictionary<string, FrameworkElement> _panels;
@@ -66,6 +69,8 @@ public sealed partial class MainWindow : Window
         StateIcon.Glyph = state switch { "ready" => "", "pending" => "", "conflict" => "", "locked" => "", _ => "" };
         string R(string k) => s[k] is JsonNode n ? (n.GetValue<bool>() ? "open" : "closed") : "unknown";
         AppsLabel.Text = $"rekordbox: {R("rekordbox_running")}   ·   djay Pro: {R("djay_running")}";
+        _rbRunning = s["rekordbox_running"]?.GetValue<bool>() == true;
+        _djRunning = s["djay_running"]?.GetValue<bool>() == true;
         RbState.Text = $"rekordbox is {R("rekordbox_running")}";
         DjState.Text = $"djay Pro is {R("djay_running")}";
     }
@@ -417,40 +422,125 @@ public sealed partial class MainWindow : Window
 
     private async Task PlanSyncAsync(string? initial)
     {
+        if (initial != null) _initialWinner = initial;
         var args = new JsonObject();
-        if (initial != null) { args["initial_cues"] = initial; args["initial_playlists"] = initial; }
+        if (_initialWinner != null) { args["initial_cues"] = _initialWinner; args["initial_playlists"] = _initialWinner; }
+        var cfg = await Run("Loading settings…", () => Bridge.CallAsync("config_get"), quiet: true);
         var r = await Run("Comparing rekordbox and djay…", () => Bridge.CallAsync("sync_plan", args));
         if (r == null) { SyncHeadline.Text = "Couldn't compare the libraries — check Home and Settings."; return; }
         var plan = r["plan"]!;
-        _syncPlanId = plan["plan_id"]!.GetValue<string>();
-        var items = new List<LineItem>();
-        foreach (var o in r["ops_view"]!.AsArray())
-            items.Add(new LineItem { Title = $"→ {o!["target"]}: {o["summary"]}", Detail = o["reason"]?.GetValue<string>() ?? "" });
-        foreach (var c in plan["conflicts"]!.AsArray())
-            items.Add(new LineItem { Title = "Conflict: " + c!["description"], Detail = "Resolve it on the Conflicts page" });
-        foreach (var b in plan["blocked"]!.AsArray().Concat(plan["held"]!.AsArray()))
-            items.Add(new LineItem { Title = $"Waiting ({b!["target"]}): {b["summary"]}", Detail = b["reason"]?.GetValue<string>() ?? "" });
         var scan = r["scan"]!;
-        string Side(string k) { var x = scan[k]!; return $"{k} {x["app_version"]?.ToString() ?? ""}: {x["tracks"]} tracks, {x["cues"]} cues, {x["playlists"]} playlists"; }
-        SyncFound.Text = $"{Side("rekordbox")}\n{Side("djay")}\n{scan["matched"]} tracks in both apps · {scan["playlists_paired"]} playlists paired · {scan["unmatched_rekordbox"]} only in rekordbox · {scan["unmatched_djay"]} only in djay";
+        _syncPlanId = plan["plan_id"]!.GetValue<string>();
+        var direction = cfg?["direction"]?.GetValue<string>() ?? "both";
+
+        _loadingSync = true;
+        DirectionChoice.SelectedIndex = Math.Max(0, Array.IndexOf(DirectionValues, direction));
+        MatchMeta.IsOn = cfg?["match_by_metadata"]?.GetValue<bool>() ?? true;
+        _loadingSync = false;
+
+        int N(JsonNode? n) => n?.GetValue<int>() ?? 0;
+        string Stats(string k) { var x = scan[k]!; return $"{N(x["tracks"]):N0} tracks · {N(x["cues"]):N0} cues · {N(x["playlists"]):N0} playlists"; }
+        RbVersion.Text = "Version " + (scan["rekordbox"]!["app_version"]?.ToString() ?? "unknown");
+        DjVersion.Text = "Version " + (scan["djay"]!["app_version"]?.ToString() ?? "unknown");
+        RbStats.Text = Stats("rekordbox");
+        DjStats.Text = Stats("djay");
+
+        var matched = scan["matched"]!.GetValue<int>();
+        MatchedCount.Text = matched.ToString("N0");
+        var names = new Dictionary<string, string> { ["existing_mapping"] = "from earlier syncs", ["exact_path"] = "by file location", ["content_hash"] = "by identical audio", ["metadata"] = "by title, artist and length", ["user_confirmed"] = "confirmed by you" };
+        MatchedBy.Text = string.Join(" · ", (scan["matched_by"]?.AsObject() ?? new JsonObject())
+            .OrderByDescending(kv => kv.Value!.GetValue<int>())
+            .Select(kv => $"{kv.Value!.GetValue<int>():N0} {(names.TryGetValue(kv.Key, out var n) ? n : kv.Key)}"));
+        SyncFound.Text = $"{N(scan["unmatched_rekordbox"]):N0} only in rekordbox · {N(scan["unmatched_djay"]):N0} only in djay · {N(scan["playlists_paired"])} playlists paired";
         var expl = scan["explanation"]?.ToString();
         SyncExplain.Message = expl ?? "";
         SyncExplain.IsOpen = !string.IsNullOrEmpty(expl);
+
+        var sugg = (scan["suggestion_list"]?.AsArray() ?? new JsonArray()).Select(x => new LineItem
+        {
+            Id = x!["rekordbox"]!.GetValue<string>() + "|" + x["djay"]!.GetValue<string>(),
+            Title = "rekordbox  " + x["rekordbox_label"],
+            Detail = "djay       " + x["djay_label"] + (x["reason"]!.ToString().Contains("more than one") ? "   (several candidates)" : ""),
+        }).ToList();
+        SuggestList.ItemsSource = sugg;
+        SuggestPanel.Visibility = sugg.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SuggestTitle.Text = $"{sugg.Count} possible matches — select the ones that are the same recording";
+        foreach (var it in sugg.Where(i => !i.Detail.EndsWith("(several candidates)"))) SuggestList.SelectedItems.Add(it);
+
         var samples = scan["sample_unmatched_rekordbox"]!.AsArray().Select(x => "rekordbox only: " + x)
             .Concat(scan["sample_unmatched_djay"]!.AsArray().Select(x => "djay only: " + x))
-            .Concat(scan["rekordbox"]!["warnings"]!.AsArray().Select(x => "rekordbox warning: " + x))
-            .Concat(scan["djay"]!["warnings"]!.AsArray().Select(x => "djay warning: " + x));
+            .Concat(scan["rekordbox"]!["warnings"]!.AsArray().Select(x => "rekordbox: " + x))
+            .Concat(scan["djay"]!["warnings"]!.AsArray().Select(x => "djay: " + x))
+            .Concat(plan["notes"]!.AsArray().Select(x => "note: " + x));
         SyncSamples.Text = string.Join("\n", samples);
-        var ops = r["ops_view"]!.AsArray().Count;
+
+        var conflicts = plan["conflicts"]!.AsArray().Count;
+        var firstSync = r["first_sync"]?.GetValue<bool>() == true;
+        SyncInitial.Visibility = conflicts > 0 && firstSync && direction == "both" ? Visibility.Visible : Visibility.Collapsed;
+        InitialText.Text = $"{conflicts} cues or playlists differ between the apps. Choose the app whose version is copied over for this first sync; after that only changes are copied.";
+
+        var opsView = r["ops_view"]!.AsArray();
+        var items = new List<LineItem>();
+        foreach (var grp in opsView.GroupBy(o => o!["target"]!.ToString()))
+        {
+            items.Add(new LineItem { Title = grp.Key == "djay" ? $"Into djay Pro — {grp.Count():N0}" : $"Into rekordbox — {grp.Count():N0}" });
+            foreach (var o in grp.Take(250)) items.Add(new LineItem { Title = "   " + o!["summary"], Detail = "   " + (o["reason"]?.GetValue<string>() ?? "") });
+            if (grp.Count() > 250) items.Add(new LineItem { Title = $"   and {grp.Count() - 250:N0} more" });
+        }
+        if (conflicts > 0 && SyncInitial.Visibility != Visibility.Visible)
+            items.Add(new LineItem { Title = $"{conflicts} conflicts", Detail = "Pick a version on the Conflicts page; everything else can sync now." });
+        foreach (var b in plan["blocked"]!.AsArray().Concat(plan["held"]!.AsArray()).Take(100))
+            items.Add(new LineItem { Title = $"Not written ({b!["target"]}): {b["summary"]}", Detail = b["reason"]?.GetValue<string>() ?? "" });
         SyncOps.ItemsSource = items;
-        var matched = scan["matched"]!.GetValue<int>();
-        SyncHeadline.Text = ops > 0 ? $"{ops} changes ready to write" : matched == 0 ? "Nothing to compare yet" : items.Count == 0 ? $"No differences in the {matched} shared tracks" : "Nothing can be written right now";
-        ApplyButton.Content = ops == 0 ? "Save this as in sync" : $"Write {ops} changes";
-        ApplyButton.Visibility = Visibility.Visible;
-        SyncInitial.Visibility = plan["conflicts"]!.AsArray().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var ops = opsView.Count;
+        SyncHeadline.Text = ops > 0 ? $"{ops:N0} changes ready" : matched == 0 ? "Nothing to sync yet" : "Everything is in sync";
+        var targets = opsView.Select(o => o!["target"]!.ToString()).ToHashSet();
+        string? blocker = null;
+        if (targets.Contains("rekordbox") && _rbRunning) blocker = "Quit rekordbox first.";
+        if (targets.Contains("djay") && _djRunning) blocker = "Quit djay Pro first.";
+        ApplyBlocker.Text = blocker ?? "";
+        RbWarn.Text = "rekordbox is open — quit it so it can receive changes";
+        RbWarn.Visibility = _rbRunning && targets.Contains("rekordbox") ? Visibility.Visible : Visibility.Collapsed;
+        DjWarn.Text = "djay Pro is open — quit it so it can receive changes";
+        DjWarn.Visibility = _djRunning && targets.Contains("djay") ? Visibility.Visible : Visibility.Collapsed;
+        ApplyButton.Content = ops == 0 ? "Remember as in sync" : $"Sync {ops:N0} changes";
+        ApplyButton.Visibility = ops > 0 || matched > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ApplyButton.IsEnabled = blocker == null;
     }
 
     private async void Sync_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync(null);
+
+    private async void SyncDirection_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingSync || DirectionChoice.SelectedIndex < 0) return;
+        await Run("Saving…", () => Bridge.CallAsync("config_set", new JsonObject { ["direction"] = DirectionValues[DirectionChoice.SelectedIndex] }));
+        await PlanSyncAsync(null);
+    }
+
+    private async void MatchMeta_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSync) return;
+        await Run("Saving…", () => Bridge.CallAsync("config_set", new JsonObject { ["match_by_metadata"] = MatchMeta.IsOn }));
+        await PlanSyncAsync(null);
+    }
+
+    private void SuggestAll_Click(object sender, RoutedEventArgs e) => SuggestList.SelectAll();
+    private void SuggestNone_Click(object sender, RoutedEventArgs e) => SuggestList.SelectedItems.Clear();
+
+    private async void Pair_Click(object sender, RoutedEventArgs e)
+    {
+        var pairs = new JsonArray();
+        foreach (var it in SuggestList.SelectedItems.OfType<LineItem>())
+        {
+            var parts = it.Id.Split('|', 2);
+            pairs.Add(new JsonObject { ["rekordbox"] = parts[0], ["djay"] = parts[1] });
+        }
+        if (pairs.Count == 0) { await Alert("Select at least one pair first."); return; }
+        await Run("Pairing tracks…", () => Bridge.CallAsync("pair_tracks", new JsonObject { ["pairs"] = pairs }));
+        _library = null;
+        await PlanSyncAsync(null);
+    }
 
     private async void Diagnostics_Click(object sender, RoutedEventArgs e)
     {
@@ -476,6 +566,7 @@ public sealed partial class MainWindow : Window
             $"{applied} changes written{(sides.Length > 0 ? " to " + sides : "")}. " + string.Join(" ", failed.Select(f => f!.ToJsonString())));
         ApplyButton.Visibility = Visibility.Collapsed;
         _syncPlanId = null;
+        _initialWinner = null;
         _library = null;
     }
 

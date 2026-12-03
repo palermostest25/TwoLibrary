@@ -81,7 +81,7 @@ struct USBConverterView: View {
     func header(_ v: UsbVolume) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(v.name).font(.title2.bold())
+                Text(v.name).font(.largeTitle.weight(.semibold))
                 Text("\(v.filesystem ?? "?") · \(bytes(v.total_bytes)) · \(bytes(v.available_bytes)) free").foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     Pill(text: "OneLibrary", on: v.has_onelibrary)
@@ -91,10 +91,10 @@ struct USBConverterView: View {
             }
             Spacer()
             HStack {
-                Button("Verify") { Task { await model.verify() } }.disabled(!v.has_legacy)
-                Button("Eject") { Task { await model.eject() } }
-                Button { confirm = true } label: { Text(model.usbPlan?.action == "up_to_date" ? "Up to date" : "Convert") .frame(minWidth: 80) }
-                    .buttonStyle(.borderedProminent)
+                Button("Verify") { Task { await model.verify() } }.secondaryAction().disabled(!v.has_legacy)
+                Button("Eject") { Task { await model.eject() } }.secondaryAction()
+                Button { confirm = true } label: { Text(model.usbPlan?.action == "up_to_date" ? "Up to date" : "Convert for XDJ-RR") .frame(minWidth: 80) }
+                    .primaryAction()
                     .disabled(model.usbPlan?.action != "write" || model.busy != nil)
                     .keyboardShortcut(.defaultAction)
             }
@@ -191,7 +191,7 @@ struct USBConverterView: View {
         Card(title: "Converted", symbol: "checkmark.seal.fill") {
             Text("Wrote \(r.wrote.joined(separator: " and ")). An independent reader checked \(r.verified_tracks) tracks and \(r.verified_playlists) playlists on the stick.")
             if let b = r.backup_dir { Text("The previous files are saved on the stick in \(b).").font(.caption).foregroundStyle(.secondary) }
-            Button("Eject stick") { Task { await model.eject() } }.buttonStyle(.borderedProminent)
+            Button("Eject stick") { Task { await model.eject() } }.primaryAction()
         }
     }
 

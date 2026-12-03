@@ -62,6 +62,8 @@ pub struct RecordFacts {
     pub extensions: Vec<String>,
     pub yap_snapshot: Option<i64>,
     pub records_undecodable: usize,
+    /// Where each kind of record was found.
+    pub collections: Collections,
 }
 
 pub struct DjayRead {
@@ -158,19 +160,310 @@ pub fn cues_of(doc: &tsaf::Document) -> Option<Vec<Cue>> {
     }
 }
 
-fn first_file_url(o: &Object) -> (Option<String>, bool) {
-    let mut provider = false;
-    if let Some(items) = o.get("sourceURIs").and_then(|v| v.as_items()) {
-        for u in items {
-            if let Some(s) = u.as_str() {
-                if s.to_ascii_lowercase().starts_with("file:") {
-                    return (Some(s.to_string()), false);
-                }
-                provider = true;
-            }
+/// Where each kind of record lives in this library. djay 5 used the
+/// collection names in the constants above; other versions may move records,
+/// so collections are recognised by the class of the records they hold.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Collections {
+    pub title_ids: Vec<String>,
+    pub locations: Vec<String>,
+    pub analyzed: Vec<String>,
+    pub playlists: String,
+    pub playlist_items: String,
+    pub user_data: String,
+    /// Collections with other record classes: (collection, class, rows).
+    pub other: Vec<(String, String, i64)>,
+}
+
+impl Default for Collections {
+    fn default() -> Self {
+        Collections {
+            title_ids: vec![TITLE_IDS.into()],
+            locations: LOCATIONS.iter().map(|s| s.to_string()).collect(),
+            analyzed: vec![ANALYZED.into()],
+            playlists: PLAYLISTS.into(),
+            playlist_items: PLAYLIST_ITEMS.into(),
+            user_data: USER_DATA.into(),
+            other: vec![],
         }
     }
-    (None, provider)
+}
+
+impl Collections {
+    /// The collection title records are created in.
+    pub fn title_primary(&self) -> &str {
+        self.title_ids
+            .iter()
+            .find(|c| *c == TITLE_IDS)
+            .or(self.title_ids.first())
+            .map(|s| s.as_str())
+            .unwrap_or(TITLE_IDS)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    TitleId,
+    Location,
+    Analyzed,
+    Playlist,
+    PlaylistItem,
+    UserData,
+}
+
+fn role_of(class: &str) -> Option<Role> {
+    let c = class;
+    if c.ends_with("PlaylistItem") || c.ends_with("PlaylistEntry") {
+        Some(Role::PlaylistItem)
+    } else if c.ends_with("Playlist") {
+        Some(Role::Playlist)
+    } else if c.ends_with("TitleID") || c.ends_with("TitleId") {
+        Some(Role::TitleId)
+    } else if c.contains("Location") {
+        Some(Role::Location)
+    } else if c.contains("UserData") {
+        Some(Role::UserData)
+    } else if c.contains("Analyzed") || c.contains("Analysis") {
+        Some(Role::Analyzed)
+    } else {
+        None
+    }
+}
+
+fn role_by_name(coll: &str) -> Option<Role> {
+    match coll {
+        TITLE_IDS => Some(Role::TitleId),
+        ANALYZED => Some(Role::Analyzed),
+        PLAYLISTS => Some(Role::Playlist),
+        PLAYLIST_ITEMS => Some(Role::PlaylistItem),
+        USER_DATA => Some(Role::UserData),
+        c if LOCATIONS.contains(&c) => Some(Role::Location),
+        c if c.contains("Analyzed") => Some(Role::Analyzed),
+        _ => None,
+    }
+}
+
+/// Recognise collections by sampling their records' classes.
+pub fn detect_collections(conn: &Connection) -> rusqlite::Result<Collections> {
+    let counts: Vec<(String, i64)> = conn
+        .prepare("SELECT collection, count(*) FROM database2 GROUP BY collection")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut by_role: BTreeMap<u8, Vec<String>> = BTreeMap::new();
+    let mut other = Vec::new();
+    for (coll, n) in counts {
+        let samples: Vec<Vec<u8>> = conn
+            .prepare("SELECT data FROM database2 WHERE collection = ?1 LIMIT 4")?
+            .query_map([&coll], |r| {
+                r.get::<_, Option<Vec<u8>>>(0)
+                    .map(|v| v.unwrap_or_default())
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut class = None;
+        for b in &samples {
+            if let Ok(d) = tsaf::decode(b) {
+                if let Some(o) = d.root.as_object() {
+                    class = Some(o.class.clone());
+                    break;
+                }
+            }
+        }
+        let role = class
+            .as_deref()
+            .and_then(role_of)
+            .or_else(|| role_by_name(&coll));
+        match role {
+            Some(r) => by_role.entry(r as u8).or_default().push(coll),
+            None => other.push((coll, class.unwrap_or_else(|| "?".into()), n)),
+        }
+    }
+    let mut c = Collections {
+        title_ids: vec![],
+        locations: vec![],
+        analyzed: vec![],
+        other,
+        ..Default::default()
+    };
+    let pick = |list: Option<&Vec<String>>, preferred: &str| -> String {
+        list.and_then(|l| {
+            l.iter()
+                .find(|x| *x == preferred)
+                .or_else(|| l.first())
+                .cloned()
+        })
+        .unwrap_or_else(|| preferred.to_string())
+    };
+    c.playlists = pick(by_role.get(&(Role::Playlist as u8)), PLAYLISTS);
+    c.playlist_items = pick(by_role.get(&(Role::PlaylistItem as u8)), PLAYLIST_ITEMS);
+    c.user_data = pick(by_role.get(&(Role::UserData as u8)), USER_DATA);
+    c.title_ids = by_role
+        .remove(&(Role::TitleId as u8))
+        .unwrap_or_else(|| vec![TITLE_IDS.into()]);
+    let mut locs = by_role.remove(&(Role::Location as u8)).unwrap_or_default();
+    // Local locations first: they win over synced/global ones.
+    locs.sort_by_key(|l| (!l.to_ascii_lowercase().contains("local"), l.clone()));
+    c.locations = locs;
+    c.analyzed = by_role.remove(&(Role::Analyzed as u8)).unwrap_or_default();
+    Ok(c)
+}
+
+/// Extract the POSIX path from macOS bookmark data (`book` format).
+pub fn bookmark_path(b: &[u8]) -> Option<String> {
+    let u32_at =
+        |o: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
+    if b.get(0..4)? != b"book" {
+        return None;
+    }
+    let data = u32_at(12)? as usize;
+    let mut toc = u32_at(data)? as usize;
+    let item = |off: usize| -> Option<(u32, &[u8])> {
+        let at = data + off;
+        let len = u32_at(at)? as usize;
+        let ty = u32_at(at + 4)?;
+        Some((ty, b.get(at + 8..at + 8 + len)?))
+    };
+    for _ in 0..16 {
+        let base = data + toc;
+        if u32_at(base + 4)? != 0xffff_fffe {
+            return None;
+        }
+        let next = u32_at(base + 12)? as usize;
+        let count = u32_at(base + 16)? as usize;
+        for i in 0..count.min(256) {
+            let e = base + 20 + i * 12;
+            if u32_at(e)? & 0x7fff_ffff != 0x1004 {
+                continue;
+            }
+            let (ty, arr) = item(u32_at(e + 4)? as usize)?;
+            if ty != 0x0601 {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for c in arr.chunks_exact(4) {
+                let off = u32::from_le_bytes(c.try_into().ok()?) as usize;
+                let (sty, sb) = item(off)?;
+                if sty != 0x0101 {
+                    return None;
+                }
+                parts.push(String::from_utf8_lossy(sb).into_owned());
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            return Some(format!("/{}", parts.join("/")));
+        }
+        if next == 0 {
+            break;
+        }
+        toc = next;
+    }
+    None
+}
+
+const AUDIO_EXT: [&str; 12] = [
+    ".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".alac", ".ogg", ".mp4", ".wma",
+    ".opus",
+];
+
+fn looks_like_file(s: &str) -> bool {
+    if s.len() > 5 && s[..5].eq_ignore_ascii_case("file:") {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    let abs = s.starts_with('/')
+        || s.starts_with("\\\\")
+        || (s.len() > 3 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_alphabetic());
+    abs && AUDIO_EXT.iter().any(|e| lower.ends_with(e))
+}
+
+fn looks_like_stream(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    [
+        "spotify:",
+        "tidal:",
+        "soundcloud:",
+        "beatport",
+        "applemusic:",
+        "apple-music",
+        "deezer:",
+        "itunes:",
+        "ipod-library:",
+        "http://",
+        "https://",
+    ]
+    .iter()
+    .any(|p| l.starts_with(p))
+}
+
+/// Metadata and locations gathered for one key from every record.
+#[derive(Default)]
+struct Gathered {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    duration: Option<f64>,
+    files: Vec<String>,
+    streams: Vec<String>,
+}
+
+fn duration_secs(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|d| d.is_finite() && *d > 0.0)
+}
+
+fn gather(v: &Value, g: &mut Gathered, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    match v {
+        Value::Str(s) | Value::Url(s) => {
+            if looks_like_file(s) {
+                g.files.push(s.clone());
+            } else if looks_like_stream(s) {
+                g.streams.push(s.clone());
+            }
+        }
+        Value::Data(d) => {
+            if let Some(p) = bookmark_path(d) {
+                g.files.push(p);
+            }
+        }
+        Value::Array { items, .. } => {
+            for i in items {
+                gather(i, g, depth + 1);
+            }
+        }
+        Value::Object(o) => {
+            // Cue points carry comments, not titles.
+            if o.class == "ADCCuePoint" {
+                return;
+            }
+            let is_title = o.class.ends_with("TitleID") || o.class.ends_with("TitleId");
+            let s = |k: &str| {
+                o.str(k)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(String::from)
+            };
+            if is_title || (o.get("title").is_some() && o.get("artist").is_some()) {
+                if g.title.is_none() {
+                    g.title = s("title");
+                }
+                if g.artist.is_none() {
+                    g.artist = s("artist");
+                }
+                if g.album.is_none() {
+                    g.album = s("album");
+                }
+                if g.duration.is_none() {
+                    g.duration = o.get("duration").and_then(duration_secs);
+                }
+            }
+            for (_, f) in &o.fields {
+                gather(f, g, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayError> {
@@ -179,6 +472,7 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
     source.schema_fingerprint = schema_fingerprint(conn)?;
     let mut snap = LibrarySnapshot::empty(Side::Djay, source);
     let mut facts = RecordFacts::default();
+    let cols = detect_collections(conn)?;
     let mut bad = 0usize;
     let mut decode = |coll: &str, key: &str, b: &[u8]| -> Option<tsaf::Document> {
         match tsaf::decode(b) {
@@ -193,91 +487,116 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         }
     };
 
-    // Tracks
+    // Tracks: every title, location and user-data record contributes what it
+    // knows about its key (title, artist, length, file location).
+    let mut gathered: BTreeMap<String, Gathered> = BTreeMap::new();
+    let mut identity: BTreeSet<String> = BTreeSet::new();
+    let mut sources: Vec<(String, bool)> = Vec::new();
+    for c in &cols.title_ids {
+        sources.push((c.clone(), true));
+    }
+    for c in &cols.locations {
+        sources.push((c.clone(), true));
+    }
+    sources.push((cols.user_data.clone(), false));
+    let mut user_data_rows: Vec<(String, Vec<u8>)> = Vec::new();
+    for (coll, is_identity) in &sources {
+        let mut st =
+            conn.prepare("SELECT key, data, metadata FROM database2 WHERE collection = ?1")?;
+        let rows: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = st
+            .query_map([coll], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+                    r.get::<_, Option<Vec<u8>>>(2).ok().flatten(),
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (key, b, meta) in rows {
+            let g = gathered.entry(key.clone()).or_default();
+            if let Some(d) = decode(coll, &key, &b) {
+                gather(&d.root, g, 0);
+            }
+            if let Some(m) = meta.filter(|m| !m.is_empty()) {
+                if let Ok(d) = tsaf::decode(&m) {
+                    gather(&d.root, g, 0);
+                }
+            }
+            if *is_identity {
+                identity.insert(key.clone());
+            }
+            if *coll == cols.user_data {
+                user_data_rows.push((key, b));
+            }
+        }
+    }
     let mut tracks: BTreeMap<String, Track> = BTreeMap::new();
-    for (key, b) in rows(conn, TITLE_IDS)? {
-        if let Some(d) = decode(TITLE_IDS, &key, &b) {
-            if let Some(o) = d.root.as_object() {
-                let t = tracks.entry(key.clone()).or_insert_with(|| Track {
-                    native_id: key.clone(),
-                    ..Default::default()
-                });
-                t.title = o.str("title").map(String::from);
-                t.artist = o.str("artist").map(String::from);
-                t.album = o.str("album").map(String::from);
-                t.duration_ms = o
-                    .get("duration")
-                    .and_then(|v| v.as_f64())
-                    .filter(|d| d.is_finite() && *d >= 0.0)
-                    .map(|d| (d * 1000.0).round() as u64);
-            }
+    let mut orphans = 0usize;
+    for (key, g) in gathered {
+        let known = identity.contains(&key) || g.title.is_some() || !g.files.is_empty();
+        if !known {
+            orphans += 1;
+            continue;
         }
-    }
-    for coll in LOCATIONS {
-        for (key, b) in rows(conn, coll)? {
-            let Some(d) = decode(coll, &key, &b) else {
-                continue;
-            };
-            let Some(o) = d.root.as_object() else {
-                continue;
-            };
-            let t = tracks.entry(key.clone()).or_insert_with(|| Track {
-                native_id: key.clone(),
-                ..Default::default()
-            });
-            if t.title.is_none() {
-                if let Some(tid) = o
-                    .get("titleIDs")
-                    .and_then(|v| v.as_items())
-                    .and_then(|i| i.first())
-                    .and_then(|v| v.as_object())
-                {
-                    t.title = tid.str("title").map(String::from);
-                    t.artist = tid.str("artist").map(String::from);
-                    t.duration_ms = tid
-                        .get("duration")
-                        .and_then(|v| v.as_f64())
-                        .map(|d| (d * 1000.0).round() as u64);
-                }
-            }
-            let (url, provider) = first_file_url(o);
-            if let Some(u) = url {
-                if t.location_raw.is_none() || coll == "localMediaItemLocations" {
-                    t.local_path = normalize_location(&u);
-                    t.location_raw = Some(u);
-                    t.is_streaming = false;
-                }
-            } else if provider && t.location_raw.is_none() {
-                t.is_streaming = true;
-                t.location_raw = o
-                    .get("sourceURIs")
-                    .and_then(|v| v.as_items())
-                    .and_then(|i| i.first())
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-            }
-        }
-    }
-    let analyzed: BTreeSet<String> = conn
-        .prepare("SELECT key FROM database2 WHERE collection = ?1")?
-        .query_map([ANALYZED], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    for t in tracks.values_mut() {
-        if analyzed.contains(&t.native_id) {
-            t.analysis_ref = Some(format!("{ANALYZED}/{}", t.native_id));
-        }
-        if let Some(p) = &t.local_path {
-            if let Ok(m) = std::fs::metadata(p) {
+        let mut t = Track {
+            native_id: key.clone(),
+            title: g.title,
+            artist: g.artist,
+            album: g.album,
+            duration_ms: g.duration.map(|d| (d * 1000.0).round() as u64),
+            ..Default::default()
+        };
+        // Prefer a file that exists on this computer, then any file location.
+        let mut files: Vec<(String, String)> = g
+            .files
+            .iter()
+            .filter_map(|u| normalize_location(u).map(|n| (u.clone(), n)))
+            .collect();
+        files.dedup_by(|a, b| a.1 == b.1);
+        let chosen = files
+            .iter()
+            .find(|(_, n)| Path::new(n).exists())
+            .or(files.first())
+            .cloned();
+        if let Some((raw, norm)) = chosen {
+            if let Ok(m) = std::fs::metadata(&norm) {
                 t.file_size = Some(m.len());
             }
+            t.local_path = Some(norm);
+            t.location_raw = Some(raw);
+        } else if let Some(sv) = g.streams.first() {
+            t.is_streaming = true;
+            t.location_raw = Some(sv.clone());
+        }
+        tracks.insert(key, t);
+    }
+    if orphans > 0 {
+        snap.warnings.push(format!(
+            "{orphans} djay cue records belong to tracks djay keeps no title or file for; they are not synced"
+        ));
+    }
+    let mut analyzed: BTreeSet<String> = BTreeSet::new();
+    for c in &cols.analyzed {
+        let keys: Vec<String> = conn
+            .prepare("SELECT key FROM database2 WHERE collection = ?1")?
+            .query_map([c], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for k in keys {
+            if let Some(t) = tracks.get_mut(&k) {
+                t.analysis_ref = Some(format!("{c}/{k}"));
+            }
+            analyzed.insert(k);
         }
     }
 
-    // Cues
+    // Cues (only for tracks that exist)
     let mut cues: BTreeMap<String, Vec<Cue>> = tracks.keys().map(|k| (k.clone(), vec![])).collect();
-    for (key, b) in rows(conn, USER_DATA)? {
+    for (key, b) in user_data_rows {
+        if !tracks.contains_key(&key) {
+            continue;
+        }
         facts.user_data_present.insert(key.clone());
-        let Some(d) = decode(USER_DATA, &key, &b) else {
+        let Some(d) = decode(&cols.user_data, &key, &b) else {
             cues.remove(&key);
             continue;
         };
@@ -299,8 +618,8 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
 
     // Playlists
     let mut items: HashMap<String, (String, String, bool)> = HashMap::new(); // uuid -> (playlist, track, canonical)
-    for (key, b) in rows(conn, PLAYLIST_ITEMS)? {
-        let Some(d) = decode(PLAYLIST_ITEMS, &key, &b) else {
+    for (key, b) in rows(conn, &cols.playlist_items)? {
+        let Some(d) = decode(&cols.playlist_items, &key, &b) else {
             continue;
         };
         if let Some(o) = d.root.as_object() {
@@ -321,8 +640,8 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         }
     }
     let mut raw: Vec<(String, Object, bool)> = Vec::new();
-    for (key, b) in rows(conn, PLAYLISTS)? {
-        let Some(d) = decode(PLAYLISTS, &key, &b) else {
+    for (key, b) in rows(conn, &cols.playlists)? {
+        let Some(d) = decode(&cols.playlists, &key, &b) else {
             continue;
         };
         if let Value::Object(o) = d.root {
@@ -429,6 +748,7 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         ));
     }
     facts.records_undecodable = bad;
+    facts.collections = cols;
     if bad > 0 {
         snap.availability = Availability::Partial;
         snap.warnings.push(format!(

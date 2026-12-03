@@ -4,6 +4,7 @@ use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use twolibrary_core::model::Side;
 use twolibrary_core::plan::Direction;
 use twolibrary_core::sync::SyncOptions;
 use twolibrary_state::Store;
@@ -74,6 +75,11 @@ pub struct Config {
     /// journal. On by default in 0.x test builds.
     #[serde(default = "default_true")]
     pub experimental_writes: bool,
+    /// Pair tracks automatically when title, artist and length agree and the
+    /// pair is unique on both sides (for libraries whose files live in
+    /// different places in each app).
+    #[serde(default = "default_true")]
+    pub match_by_metadata: bool,
     /// Backups older than this many days are pruned (pinned ones are kept).
     pub backup_retention_days: u32,
     pub start_at_login: bool,
@@ -93,6 +99,8 @@ impl Config {
         Ok(store.get_setting::<Config>("config")?.unwrap_or(Config {
             backup_retention_days: 30,
             experimental_writes: true,
+            match_by_metadata: true,
+            create_missing_playlists: true,
             ..Default::default()
         }))
     }
@@ -100,10 +108,16 @@ impl Config {
         Ok(store.set_setting("config", self)?)
     }
     pub fn sync_options(&self) -> SyncOptions {
+        // One-way sync: the source app wins the first comparison too.
+        let source = match self.direction {
+            Direction::RekordboxToDjay => Some(Side::Rekordbox),
+            Direction::DjayToRekordbox => Some(Side::Djay),
+            Direction::Both => None,
+        };
         SyncOptions {
             direction: self.direction,
-            initial_source_cues: None,
-            initial_source_playlists: None,
+            initial_source_cues: source,
+            initial_source_playlists: source,
             excluded_playlists: self.excluded_playlists.clone(),
             create_missing_playlists: self.create_missing_playlists,
         }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- djay: class-based reader (collections found by record class, file
+  locations searched in every field and in bookmark data, titles taken from
+  any record); writer uses the detected collections.
+- Matching: automatic pairing by title, artist and length when unique
+  (setting, on by default); user-confirmed pairs (`pair_tracks`).
+- Sync page rebuilt on macOS and Windows: direction control, first-sync
+  winner, possible matches with Pair, changes grouped by target app.
+- djay writes leave out impossible operations instead of failing the batch.
+- One-way direction also picks the winner at the first sync.
+- Liquid Glass (macOS 26 SDK), Mica (Windows); demo libraries for UI tests.
+
 ## 0.1.1
 
 - macOS: open the main window and show the Dock icon at launch; keep running

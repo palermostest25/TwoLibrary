@@ -1,19 +1,35 @@
-**TwoLibrary 0.2.1 (pre-release): a real desktop app for macOS and Windows.**
+**TwoLibrary 0.3.0 (pre-release): sync that works with djay Pro 6, and a Liquid Glass look on macOS.**
 
-New in 0.2.1: the Sync page shows what TwoLibrary found in each library
-(tracks, cues, playlists), how many tracks matched between the apps,
-examples of tracks that did not match, and why nothing can be compared when
-that happens. **Copy diagnostics** puts a report of both libraries' structure
-on the clipboard (no passphrases, no cue data) — send it if sync shows
-nothing, so support for your djay / rekordbox version can be fixed.
+New in 0.3.0:
+
+- **djay Pro 6 libraries are read properly.** Records are now recognised by
+  their type, wherever djay keeps them, and file locations are found in any
+  field (including macOS bookmark data). Tracks that only had cues stored
+  are now found too, so djay shows its real track count.
+- **Tracks match even when the files live in different places.** Besides the
+  same file location, tracks with the same title, artist and length are
+  matched automatically when the match is unique. Possible matches that are
+  not unique are listed on the Sync page — tick the ones that are the same
+  recording and press **Pair**.
+- **Clear sync controls.** The Sync page shows both apps side by side with
+  the direction between them: **Both ways**, **rekordbox → djay** or **djay →
+  rekordbox**. On the first sync, choose **rekordbox wins** or **djay wins**
+  for cues that differ. Changes are grouped by the app that receives them,
+  and the page tells you which app to quit before writing.
+- **A sync no longer fails as a whole** because one change can't be made
+  (for example a new top-level playlist in a djay library that has no
+  playlists yet): that change is listed as not written, the rest go through.
+- **macOS:** Liquid Glass on macOS 26 (glass panels, glass buttons, toolbar);
+  translucent materials on macOS 13–15. **Windows:** Mica window backdrop and
+  the same Sync page.
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.2.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
-| `TwoLibrary-0.2.1-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
-| `twolibrary-cli-0.2.1-windows-x64.zip` | Optional command-line tool. |
+| `TwoLibrary-0.3.0-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
+| `TwoLibrary-0.3.0-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
+| `twolibrary-cli-0.3.0-windows-x64.zip` | Optional command-line tool. |
 
 **First launch on macOS:** the app isn't signed with an Apple Developer ID yet.
 Open it once, then go to System Settings → Privacy & Security → **Open

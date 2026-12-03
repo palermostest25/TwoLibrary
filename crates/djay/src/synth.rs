@@ -12,7 +12,7 @@ CREATE TABLE "database2" ("rowid" INTEGER PRIMARY KEY, "collection" CHAR NOT NUL
 CREATE UNIQUE INDEX "true_primary_key" ON "database2" ( "collection", "key" );
 "#;
 
-fn obj(class: &str, fields: Vec<(&str, Value)>) -> Value {
+pub fn obj(class: &str, fields: Vec<(&str, Value)>) -> Value {
     Value::Object(Object {
         class: class.into(),
         fields: fields

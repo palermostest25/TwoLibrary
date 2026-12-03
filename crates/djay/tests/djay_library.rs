@@ -347,3 +347,150 @@ fn running_djay_blocks_writes() {
         Err(WriteError::Txn(TxnError::AppRunning(_)))
     ));
 }
+
+/// macOS bookmark data with the given path components (minimal `book` layout).
+fn bookmark(parts: &[&str]) -> Vec<u8> {
+    let mut data: Vec<u8> = vec![0; 4]; // first-TOC offset placeholder
+    let mut offs = Vec::new();
+    for p in parts {
+        offs.push(data.len() as u32);
+        data.extend((p.len() as u32).to_le_bytes());
+        data.extend(0x0101u32.to_le_bytes());
+        data.extend(p.as_bytes());
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+    }
+    let arr = data.len() as u32;
+    data.extend(((offs.len() * 4) as u32).to_le_bytes());
+    data.extend(0x0601u32.to_le_bytes());
+    for o in &offs {
+        data.extend(o.to_le_bytes());
+    }
+    let toc = data.len() as u32;
+    data.extend(32u32.to_le_bytes()); // toc size
+    data.extend(0xffff_fffeu32.to_le_bytes());
+    data.extend(1u32.to_le_bytes()); // identifier
+    data.extend(0u32.to_le_bytes()); // next toc
+    data.extend(1u32.to_le_bytes()); // count
+    data.extend(0x1004u32.to_le_bytes());
+    data.extend(arr.to_le_bytes());
+    data.extend(0u32.to_le_bytes());
+    data[0..4].copy_from_slice(&toc.to_le_bytes());
+    let mut out = b"book".to_vec();
+    out.extend(((48 + data.len()) as u32).to_le_bytes());
+    out.extend(0x1004_0000u32.to_le_bytes());
+    out.extend(48u32.to_le_bytes());
+    out.resize(48, 0);
+    out.extend(data);
+    out
+}
+
+#[test]
+fn bookmark_paths_are_extracted() {
+    let b = bookmark(&["Users", "dj", "Music", "Track One.mp3"]);
+    assert_eq!(
+        twolibrary_djay::library::bookmark_path(&b).as_deref(),
+        Some("/Users/dj/Music/Track One.mp3")
+    );
+    assert_eq!(twolibrary_djay::library::bookmark_path(b"nope"), None);
+}
+
+/// A layout unlike djay 5's: renamed collections, a location that only has
+/// bookmark data, a file URL in an unfamiliar field, and cue records whose
+/// tracks have no title record (their title lives inside the cue record).
+#[test]
+fn reads_unfamiliar_layouts_by_record_class() {
+    use twolibrary_djay::synth::{cue_point, obj, title_id, SynthLibrary};
+    use twolibrary_djay::tsaf::Value;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("MediaLibrary.db");
+    let mut l = SynthLibrary::create(&db).unwrap();
+    l.put("titleIDsV2", "k1", title_id("k1", "One", "Artist", 200.0))
+        .unwrap();
+    l.put(
+        "fileLocations",
+        "k1",
+        obj(
+            "ADCMediaItemLocation",
+            vec![
+                ("uuid", Value::Str("k1".into())),
+                (
+                    "bookmark",
+                    Value::Data(bookmark(&["Users", "dj", "Music", "One.mp3"])),
+                ),
+            ],
+        ),
+    )
+    .unwrap();
+    l.put(
+        "fileLocations",
+        "k2",
+        obj(
+            "ADCMediaItemLocation",
+            vec![
+                ("uuid", Value::Str("k2".into())),
+                (
+                    "originalFileURL",
+                    Value::Url("file:///Users/dj/Music/Two%20Song.flac".into()),
+                ),
+            ],
+        ),
+    )
+    .unwrap();
+    // k3 only exists as a cue record that embeds its title.
+    l.set_cues(
+        "k3",
+        "Three",
+        "Other",
+        180.0,
+        vec![cue_point(1.0, -1.0, 0, None)],
+    )
+    .unwrap();
+    // k4 is a cue record without any identity: not a track.
+    l.put(
+        "mediaItemUserData",
+        "k4",
+        obj(
+            "ADCMediaItemUserData",
+            vec![
+                ("uuid", Value::Str("k4".into())),
+                (
+                    "cuePoints",
+                    Value::Array {
+                        tag: 0x0a,
+                        items: vec![cue_point(2.0, -1.0, 1, None)],
+                    },
+                ),
+            ],
+        ),
+    )
+    .unwrap();
+    drop(l);
+    let r = read_path(&db, Default::default()).unwrap();
+    let s = &r.snapshot;
+    assert_eq!(
+        r.facts.collections.title_ids,
+        vec!["titleIDsV2".to_string()]
+    );
+    assert_eq!(
+        r.facts.collections.locations,
+        vec!["fileLocations".to_string()]
+    );
+    let ids: Vec<&str> = s.tracks.keys().map(|k| k.as_str()).collect();
+    assert_eq!(ids, vec!["k1", "k2", "k3"]);
+    assert_eq!(s.tracks["k1"].title.as_deref(), Some("One"));
+    assert_eq!(
+        s.tracks["k1"].local_path.as_deref(),
+        Some("/Users/dj/Music/One.mp3")
+    );
+    assert_eq!(
+        s.tracks["k2"].local_path.as_deref(),
+        Some("/Users/dj/Music/Two Song.flac")
+    );
+    assert_eq!(s.tracks["k3"].title.as_deref(), Some("Three"));
+    assert_eq!(s.tracks["k3"].duration_ms, Some(180_000));
+    assert_eq!(s.cues["k3"].len(), 1);
+    assert!(!s.cues.contains_key("k4"));
+    assert!(s.warnings.iter().any(|w| w.contains("1 djay cue records")));
+}
