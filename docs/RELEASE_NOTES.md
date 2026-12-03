@@ -1,43 +1,46 @@
-**TwoLibrary 0.1.1 (pre-release).**
-
-Fixed in 0.1.1: the macOS app now opens its main window and shows a Dock icon
-at launch (0.1.0 started silently as a menu-bar-only app). CI now launches the
-app from the DMG and fails the build if it crashes or shows no window.
+**TwoLibrary 0.2.0 (pre-release): a real desktop app for macOS and Windows.**
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.1.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). Menu-bar app; CLI inside at `TwoLibrary.app/Contents/Resources/bin/twolibrary`. Not Developer-ID signed: on macOS 15+ go to System Settings → Privacy & Security → **Open Anyway** after the first launch attempt (or run `xattr -dr com.apple.quarantine /Applications/TwoLibrary.app`). |
-| `TwoLibrary-0.1.1-windows-x64.msi` | Windows 10/11 x64, per-user install, no admin rights. App with tray icon; CLI as `twolibrary-cli.exe` in the install folder. Unsigned: SmartScreen may ask you to confirm. |
-| `twolibrary-cli-0.1.1-windows-x64.zip` | Windows command-line tool only. |
-| `SHA256SUMS.txt`, `*.cdx.json` | Checksums and SBOM. |
+| `TwoLibrary-0.2.0-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
+| `TwoLibrary-0.2.0-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
+| `twolibrary-cli-0.2.0-windows-x64.zip` | Optional command-line tool. |
 
-## What works
+**First launch on macOS:** the app isn't signed with an Apple Developer ID yet.
+Open it once, then go to System Settings → Privacy & Security → **Open
+Anyway** (or run `xattr -dr com.apple.quarantine /Applications/TwoLibrary.app`).
+**Windows:** SmartScreen may warn — More info → Run anyway.
 
-- **USB: make a djay OneLibrary stick readable by older players (XDJ-RR).**
-  Writes a legacy `export.pdb` next to the OneLibrary database, without
-  copying audio or changing analysis files. Every write is staged, verified
-  with an independent parser, backed up and recoverable. **Experimental: not
-  yet tested on a physical XDJ-RR. Try a spare stick before a gig.**
-- **Desktop:** reads rekordbox (`master.db`, plain or encrypted) and djay
-  libraries; matches tracks; previews cue and playlist differences and
-  conflicts; writes them (testing mode, below); exports a derived
-  `rekordbox.xml`.
+## What's in the app
 
-## Not yet
+- **USB Converter.** Plug in a stick exported from djay Pro (OneLibrary) and
+  it appears automatically. TwoLibrary shows every track, BPM, length, cue
+  counts and playlist, then **Convert** adds a Device Library so older
+  players (XDJ-RR, CDJ-2000NXS2 and similar) can read the same stick. No
+  audio is copied; the OneLibrary database, music and analysis files are not
+  changed; anything replaced is backed up on the stick. Verify and Eject
+  buttons included. Sticks that already have a Device Library get a choice:
+  keep, replace or merge.
+- **Libraries.** Finds your rekordbox and djay libraries automatically.
+  Browse tracks with their hot cues and loops, see which tracks are in both
+  apps, browse playlists, export a rekordbox XML.
+- **Sync.** Compares hot cues, loops and playlists between rekordbox and
+  djay, shows every change, and writes them when you press **Write changes**
+  (the receiving app must be closed). Conflicts get their own page — keep
+  rekordbox's or djay's version.
+- **Backups.** Every write is backed up first; restore any backup from the
+  Backups page.
+- **Menu bar / tray.** Status, quick switching between the apps,
+  Performance Lock, automatic sync.
+- Works out of the box: the standard Pioneer database passphrases are
+  built in.
 
-- **Desktop writes are in testing mode.** Cue and playlist writes into
-  rekordbox and djay are switched on so you can test them, but no app build
-  is validated yet. Nothing is written until you press "Write changes" (or
-  run `twolibrary sync apply`, or enable auto-sync). Every write needs the
-  target app closed and first makes a verified backup that
-  `twolibrary recover` can restore. **Test on a copy of your library first.**
-  Turn it off in Settings or with
-  `twolibrary config set experimental-writes false`.
-- You need the SQLCipher passphrases for encrypted databases; TwoLibrary does
-  not ship vendor secrets.
-- Direct dual-format USB export from the desktop libraries is not
-  implemented.
+## Please note
 
-Full details: `docs/TEST_REPORT.md`, `README.md`.
+- Desktop sync writes run in *testing mode*: they have not been validated
+  against every rekordbox 7 / djay Pro 6 build. Try it on a copy of your
+  library first; backups are automatic.
+- The USB conversion has not been tried on a physical XDJ-RR yet. Test the
+  stick on the player before a gig.

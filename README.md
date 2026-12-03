@@ -7,21 +7,28 @@ a djay **OneLibrary** stick readable by older players such as the **XDJ-RR**.
 TwoLibrary has no account, server, telemetry or subscription, and makes no
 network calls.
 
-## What works today
+## What it does
 
-| Feature | Status | Notes |
-|---|---|---|
-| Read rekordbox `master.db` (plain or SQLCipher) | **Working** | You supply the passphrase; TwoLibrary ships no vendor secret. Checked on pyrekordbox's real rekordbox 6.6.2 test database (locally, not redistributed). rekordbox 7 is not verified. |
-| Read djay `MediaLibrary.db` (YapDatabase/TSAF) | **Working on djay 5 record shapes** | All 14 published djay 5 records round-trip byte-exactly. **djay 6 is not verified.** |
-| Track matching, 3-way diff, conflicts, plans, baselines | **Working** | Tested on synthetic libraries up to 50,000 tracks. |
-| Desktop writes (cues, playlist entries, rename, ...) | **Testing mode (on in 0.x builds)** | No app build is validated yet (the compatibility registry is empty), so writes run as *experimental*: explicit apply only, target app closed, verified backup first. Turn off with `twolibrary config set experimental-writes false`. See [COMPATIBILITY](docs/COMPATIBILITY.md). |
-| Derived `rekordbox.xml` export | **Working** | Written only to a path you choose; never imported automatically. |
-| **USB: OneLibrary → legacy Device Library (in place)** | **Working, experimental** | Verified with an independent parser and on a real rekordbox-written OneLibrary export. **No physical XDJ-RR test yet.** |
-| USB: direct dual-format export from desktop libraries | Not implemented | Planned (Mode B). |
-| macOS app (menu bar + window) and Windows app (tray + window) | Source + CI packaging | Built only in CI (no macOS or Windows host was available while writing it). |
+**USB Converter** — plug in a stick exported from djay Pro (OneLibrary). It
+shows up automatically with its tracks, cues and playlists; **Convert** adds a
+Device Library next to it so older players such as the **XDJ-RR** can read the
+same stick. No audio is copied and nothing djay wrote is changed.
 
-Every claim above is backed by tests in `TEST_REPORT.md`, or the table says it
-is unverified.
+**Libraries and Sync** — finds your rekordbox and djay libraries, shows tracks
+with their cues and playlists, compares the two apps and writes the
+differences (hot cues, loops, playlists) when you say so, with a backup first.
+Conflicting edits get a Conflicts page; every backup can be restored from the
+Backups page.
+
+**Menu bar / tray** — status, switch between the apps, Performance Lock,
+automatic sync.
+
+| Feature | Status |
+|---|---|
+| USB: OneLibrary → Device Library in place | Working; verified with an independent parser and a real rekordbox-made export. Not yet tried on a physical XDJ-RR. |
+| Read rekordbox / djay libraries | Working (rekordbox 6/7 encrypted `master.db`, djay YapDatabase). |
+| Write cues and playlists to rekordbox / djay | Testing mode: works on test libraries; not validated on every app build. Backups are automatic. |
+| rekordbox playlist create/delete/move, djay memory cues | Not implemented yet. |
 
 ## How it stays safe
 
