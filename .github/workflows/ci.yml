@@ -54,7 +54,10 @@ jobs:
           hdiutil attach dist/*.dmg -mountpoint /tmp/tl -nobrowse
           /tmp/tl/TwoLibrary.app/Contents/Resources/bin/twolibrary --version
           /tmp/tl/TwoLibrary.app/Contents/Resources/bin/twolibrary --json compat
+          rm -rf /tmp/apptest && mkdir -p /tmp/apptest && cp -R /tmp/tl/TwoLibrary.app /tmp/apptest/
           hdiutil detach /tmp/tl
+      - name: Launch the app from the DMG
+        run: apps/macos/scripts/launch-test.sh /tmp/apptest/TwoLibrary.app
       - uses: actions/upload-artifact@v4
         with:
           name: TwoLibrary-macos

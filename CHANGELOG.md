@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.1
+
+- macOS: open the main window and show the Dock icon at launch; keep running
+  in the menu bar when the window is closed. CI launch test from the DMG.
+- Install notes for Gatekeeper on macOS 15.
+- Testing mode for desktop writes (on by default in 0.x builds).
+
+## 0.1.0
 
 - Rust workspace: core model, three-way sync engine, state database,
   platform services, rekordbox and djay adapters, USB converter, CLI and C

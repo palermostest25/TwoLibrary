@@ -10,7 +10,6 @@
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>CFBundleVersion</key><string>__BUILD__</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>LSUIElement</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHumanReadableCopyright</key><string>MIT License. Not affiliated with AlphaTheta or Algoriddim.</string>
     <key>NSHighResolutionCapable</key><true/>

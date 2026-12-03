@@ -46,10 +46,12 @@ is unverified.
 
 Download from the CI artifacts or a release:
 
-- **macOS 13+**: `TwoLibrary-<version>-macos-arm64-x86_64.dmg`. It is ad-hoc
-  signed unless built with a Developer ID, so the first launch needs
-  right-click → Open. The CLI is inside the app at
-  `TwoLibrary.app/Contents/Resources/bin/twolibrary`.
+- **macOS 13+**: `TwoLibrary-<version>-macos-arm64-x86_64.dmg`. Not yet
+  signed with an Apple Developer ID: on the first launch go to System
+  Settings → Privacy & Security → **Open Anyway** (macOS 15+), or right-click →
+  Open (macOS 13–14), or run
+  `xattr -dr com.apple.quarantine /Applications/TwoLibrary.app`. The CLI is
+  inside the app at `TwoLibrary.app/Contents/Resources/bin/twolibrary`.
 - **Windows 10/11 x64**: `TwoLibrary-<version>-windows-x64.msi`, a per-user
   install that needs no admin rights. The CLI is installed as
   `twolibrary-cli.exe`; `twolibrary-cli-...zip` contains it alone.

@@ -1,12 +1,16 @@
-**TwoLibrary 0.1.0: first public build (pre-release).**
+**TwoLibrary 0.1.1 (pre-release).**
+
+Fixed in 0.1.1: the macOS app now opens its main window and shows a Dock icon
+at launch (0.1.0 started silently as a menu-bar-only app). CI now launches the
+app from the DMG and fails the build if it crashes or shows no window.
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.1.0-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). Menu-bar app; CLI inside at `TwoLibrary.app/Contents/Resources/bin/twolibrary`. Ad-hoc signed: right-click → Open the first time. |
-| `TwoLibrary-0.1.0-windows-x64.msi` | Windows 10/11 x64, per-user install, no admin rights. App with tray icon; CLI as `twolibrary-cli.exe` in the install folder. Unsigned: SmartScreen may ask you to confirm. |
-| `twolibrary-cli-0.1.0-windows-x64.zip` | Windows command-line tool only. |
+| `TwoLibrary-0.1.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). Menu-bar app; CLI inside at `TwoLibrary.app/Contents/Resources/bin/twolibrary`. Not Developer-ID signed: on macOS 15+ go to System Settings → Privacy & Security → **Open Anyway** after the first launch attempt (or run `xattr -dr com.apple.quarantine /Applications/TwoLibrary.app`). |
+| `TwoLibrary-0.1.1-windows-x64.msi` | Windows 10/11 x64, per-user install, no admin rights. App with tray icon; CLI as `twolibrary-cli.exe` in the install folder. Unsigned: SmartScreen may ask you to confirm. |
+| `twolibrary-cli-0.1.1-windows-x64.zip` | Windows command-line tool only. |
 | `SHA256SUMS.txt`, `*.cdx.json` | Checksums and SBOM. |
 
 ## What works
