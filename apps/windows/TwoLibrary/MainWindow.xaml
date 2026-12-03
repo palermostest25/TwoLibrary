@@ -273,9 +273,18 @@
                                    Text="TwoLibrary compares hot cues, loops and playlists in both apps. Close the app that will receive changes first; every write makes a verified backup." />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button Content="Compare now" Click="Sync_Click" />
+                            <Button x:Name="DiagButton" Content="Copy diagnostics" Click="Diagnostics_Click" ToolTipService.ToolTip="Copies a report of how both libraries are structured (no passphrases, no cue data) to send to the developer" />
                             <Button x:Name="ApplyButton" Content="Write changes" Style="{ThemeResource AccentButtonStyle}" Visibility="Collapsed" Click="Apply_Click" />
                         </StackPanel>
                         <InfoBar x:Name="SyncInfo" IsOpen="False" IsClosable="True" />
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="What TwoLibrary found" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="SyncFound" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                <InfoBar x:Name="SyncExplain" IsOpen="False" IsClosable="False" Severity="Warning" />
+                                <TextBlock x:Name="SyncSamples" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
                         <TextBlock x:Name="SyncHeadline" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         <ItemsControl x:Name="SyncOps">
                             <ItemsControl.ItemTemplate>

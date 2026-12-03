@@ -422,3 +422,16 @@ fn testing_mode_writes_without_registry_entries() {
     let dj = twolibrary_djay::read_library(&w.dj_db).unwrap().snapshot;
     assert_eq!(dj.cues["a1"][0].start_us, 4_000_000);
 }
+
+#[test]
+fn diagnostics_report_describes_both_libraries() {
+    let mut w = world();
+    let text = twolibrary_app::diagnostics::report(&mut w.sess);
+    assert!(text.contains("collections:"), "{text}");
+    assert!(text.contains("[mediaItemUserData]"));
+    assert!(text.contains("ADCCuePoint"));
+    assert!(text.contains("djmdContent: 3 rows"));
+    assert!(text.contains("matched 3"));
+    assert!(!text.contains("rb-test-key"));
+    eprintln!("{text}");
+}

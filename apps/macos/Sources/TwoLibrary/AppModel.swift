@@ -30,6 +30,7 @@ final class AppModel: ObservableObject {
     @Published var syncResult: SyncApplyReport?
     @Published var conflicts: [StoredConflict] = []
     @Published var backups: [BackupEntry] = []
+    @Published var diagnosticsCopied = false
 
     private var agent: UnsafeMutableRawPointer?
     private var observers: [NSObjectProtocol] = []
@@ -217,6 +218,16 @@ final class AppModel: ObservableObject {
         syncResult = nil
         syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan", args) })
         await refreshConflicts()
+    }
+
+    /// Copy a structure report of both libraries to the clipboard.
+    func copyDiagnostics() async {
+        struct D: Decodable { var text: String }
+        if let d = await run("Collecting diagnostics…", { try Bridge.decode(D.self, "diagnostics") }) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(d.text, forType: .string)
+            diagnosticsCopied = true
+        }
     }
 
     func applySync() async {

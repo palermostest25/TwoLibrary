@@ -1,12 +1,19 @@
-**TwoLibrary 0.2.0 (pre-release): a real desktop app for macOS and Windows.**
+**TwoLibrary 0.2.1 (pre-release): a real desktop app for macOS and Windows.**
+
+New in 0.2.1: the Sync page shows what TwoLibrary found in each library
+(tracks, cues, playlists), how many tracks matched between the apps,
+examples of tracks that did not match, and why nothing can be compared when
+that happens. **Copy diagnostics** puts a report of both libraries' structure
+on the clipboard (no passphrases, no cue data) — send it if sync shows
+nothing, so support for your djay / rekordbox version can be fixed.
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.2.0-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
-| `TwoLibrary-0.2.0-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
-| `twolibrary-cli-0.2.0-windows-x64.zip` | Optional command-line tool. |
+| `TwoLibrary-0.2.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
+| `TwoLibrary-0.2.1-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
+| `twolibrary-cli-0.2.1-windows-x64.zip` | Optional command-line tool. |
 
 **First launch on macOS:** the app isn't signed with an Apple Developer ID yet.
 Open it once, then go to System Settings → Privacy & Security → **Open

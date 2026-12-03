@@ -1401,7 +1401,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "rusqlite",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "serde",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "percent-encoding",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-djay"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "proptest",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dirs",
  "fs4",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-rekordbox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "quick-xml",
  "rusqlite",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-state"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-usb"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "rusqlite",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-usb-device"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "binrw",
  "fallible-iterator",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "twolibrary-usb-onelibrary"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "rusqlite",

@@ -140,6 +140,7 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
             )?;
             json!({"tracks": n})
         }
+        "diagnostics" => json!({"text": twolibrary_app::diagnostics::report(&mut session(&r)?)}),
         "usb_volumes" => serde_json::to_value(usb::list_volumes())?,
         "usb_convert" => {
             let p = paths(&r);

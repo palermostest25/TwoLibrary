@@ -247,9 +247,34 @@ struct SyncPlan: Decodable {
     var notes: [String]
 }
 
+struct SideSummary: Decodable {
+    var app: String
+    var app_version: String?
+    var tracks: Int
+    var cues: Int
+    var playlists: Int
+    var write_status: String
+    var warnings: [String]
+}
+
+struct ScanSummary: Decodable {
+    var rekordbox: SideSummary
+    var djay: SideSummary
+    var matched: Int
+    var ambiguous: Int
+    var suggestions: Int
+    var unmatched_rekordbox: Int
+    var unmatched_djay: Int
+    var playlists_paired: Int
+    var sample_unmatched_rekordbox: [String]
+    var sample_unmatched_djay: [String]
+    var explanation: String?
+}
+
 struct SidePlanResult: Decodable {
     var plan: SyncPlan
     var ops_view: [OpView]
+    var scan: ScanSummary
 }
 
 struct SyncApplyReport: Decodable {

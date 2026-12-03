@@ -105,6 +105,8 @@ struct SyncView: View {
                 HStack {
                     Text("Sync rekordbox and djay").font(.title2.bold())
                     Spacer()
+                    Button { Task { await model.copyDiagnostics() } } label: { Label(model.diagnosticsCopied ? "Diagnostics copied" : "Copy diagnostics", systemImage: "doc.on.clipboard") }
+                        .help("Copies a report of how both libraries are structured (no passphrases, no cue data) to send to the developer")
                     Button { Task { await model.planSync() } } label: { Label("Compare now", systemImage: "arrow.triangle.2.circlepath") }
                 }
                 Text("TwoLibrary compares hot cues, loops and playlists in both apps. Close the app that will receive changes first; every write makes a verified backup.")
@@ -117,7 +119,8 @@ struct SyncView: View {
                     }
                 }
                 if let p = model.syncPlan {
-                    Card(title: p.ops_view.isEmpty ? "Nothing to write" : "\(p.ops_view.count) changes ready", symbol: "list.bullet") {
+                    FoundCard(scan: p.scan)
+                    Card(title: p.ops_view.isEmpty ? (p.scan.matched == 0 ? "Nothing to compare yet" : "No differences in the \(p.scan.matched) shared tracks") : "\(p.ops_view.count) changes ready", symbol: "list.bullet") {
                         ForEach(p.ops_view) { o in
                             HStack(alignment: .top) {
                                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
@@ -297,5 +300,54 @@ struct MenuBarContent: View {
         Toggle("Performance Lock", isOn: Binding(get: { model.config?.performance_lock ?? false }, set: { v in Task { await model.setConfig(["performance_lock": v]) } }))
         Divider()
         Button("Quit TwoLibrary") { model.stopAgent(); NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+/// What TwoLibrary read from each app and how the two libraries lined up.
+struct FoundCard: View {
+    let scan: ScanSummary
+
+    var body: some View {
+        Card(title: "What TwoLibrary found", symbol: "magnifyingglass") {
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 4) {
+                GridRow {
+                    Text("")
+                    Text("Tracks").bold()
+                    Text("Cues").bold()
+                    Text("Playlists").bold()
+                }
+                GridRow {
+                    Text("rekordbox \(scan.rekordbox.app_version ?? "")")
+                    Text("\(scan.rekordbox.tracks)")
+                    Text("\(scan.rekordbox.cues)")
+                    Text("\(scan.rekordbox.playlists)")
+                }
+                GridRow {
+                    Text("djay \(scan.djay.app_version ?? "")")
+                    Text("\(scan.djay.tracks)")
+                    Text("\(scan.djay.cues)")
+                    Text("\(scan.djay.playlists)")
+                }
+            }
+            .monospacedDigit()
+            Text("\(scan.matched) tracks are in both apps · \(scan.playlists_paired) playlists paired · \(scan.unmatched_rekordbox) only in rekordbox · \(scan.unmatched_djay) only in djay" + (scan.ambiguous > 0 ? " · \(scan.ambiguous) ambiguous" : ""))
+            if let e = scan.explanation {
+                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            if !scan.sample_unmatched_rekordbox.isEmpty || !scan.sample_unmatched_djay.isEmpty {
+                DisclosureGroup("Examples of tracks that did not match") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(scan.sample_unmatched_rekordbox, id: \.self) { Text("rekordbox: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                        ForEach(scan.sample_unmatched_djay, id: \.self) { Text("djay: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                    }
+                }
+            }
+            let warnings = scan.rekordbox.warnings.map { "rekordbox: \($0)" } + scan.djay.warnings.map { "djay: \($0)" }
+            if !warnings.isEmpty {
+                DisclosureGroup("Warnings (\(warnings.count))") {
+                    ForEach(warnings, id: \.self) { Text($0).font(.caption) }
+                }
+            }
+        }
     }
 }

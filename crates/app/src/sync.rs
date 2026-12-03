@@ -221,6 +221,11 @@ pub struct ScanReport {
     pub playlists_paired: usize,
     pub files_hashed: usize,
     pub notes: Vec<String>,
+    /// Up to five unmatched tracks per side, "artist — title (location)".
+    pub sample_unmatched_rekordbox: Vec<String>,
+    pub sample_unmatched_djay: Vec<String>,
+    /// Plain-language explanation when nothing could be compared.
+    pub explanation: Option<String>,
     #[serde(skip)]
     pub matches: MatchReport,
 }
@@ -238,6 +243,43 @@ fn summary(s: &LibrarySnapshot, sess: &Session) -> SideSummary {
         write_status: sess.write_status(s),
         warnings: s.warnings.clone(),
     }
+}
+
+fn samples(s: &LibrarySnapshot, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter_map(|id| s.tracks.get(id))
+        .take(5)
+        .map(|t| {
+            format!(
+                "{} — {} ({})",
+                t.artist.as_deref().unwrap_or("?"),
+                t.title.as_deref().unwrap_or("?"),
+                t.local_path
+                    .as_deref()
+                    .or(t.location_raw.as_deref())
+                    .unwrap_or("no file location")
+            )
+        })
+        .collect()
+}
+
+fn explain(r: &ScanReport) -> Option<String> {
+    if r.rekordbox.tracks == 0 && r.djay.tracks == 0 {
+        return Some("Neither library contains any tracks TwoLibrary could read.".into());
+    }
+    if r.djay.tracks == 0 {
+        return Some("TwoLibrary found no tracks in the djay library. This djay version probably stores its library differently from what TwoLibrary knows — use “Copy diagnostics” and send the report.".into());
+    }
+    if r.rekordbox.tracks == 0 {
+        return Some("TwoLibrary found no tracks in the rekordbox library. Check that the right master.db is selected on the Home page, or use “Copy diagnostics”.".into());
+    }
+    if r.matched == 0 {
+        return Some(format!(
+            "None of the {} rekordbox tracks matched any of the {} djay tracks. Tracks are matched by their audio file; if both apps use the same files, the file locations below should look alike. Use “Copy diagnostics” and send the report so the matching can be fixed.",
+            r.rekordbox.tracks, r.djay.tracks
+        ));
+    }
+    None
 }
 
 pub struct Scanned {
@@ -283,8 +325,13 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
             .count(),
         files_hashed: hasher.hashed,
         notes,
+        sample_unmatched_rekordbox: samples(&rb, &m.unmatched_rekordbox),
+        sample_unmatched_djay: samples(&dj, &m.unmatched_djay),
+        explanation: None,
         matches: m,
     };
+    let mut report = report;
+    report.explanation = explain(&report);
     Ok(Scanned {
         rekordbox: rb,
         djay: dj,

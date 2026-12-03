@@ -430,15 +430,37 @@ public sealed partial class MainWindow : Window
             items.Add(new LineItem { Title = "Conflict: " + c!["description"], Detail = "Resolve it on the Conflicts page" });
         foreach (var b in plan["blocked"]!.AsArray().Concat(plan["held"]!.AsArray()))
             items.Add(new LineItem { Title = $"Waiting ({b!["target"]}): {b["summary"]}", Detail = b["reason"]?.GetValue<string>() ?? "" });
+        var scan = r["scan"]!;
+        string Side(string k) { var x = scan[k]!; return $"{k} {x["app_version"]?.ToString() ?? ""}: {x["tracks"]} tracks, {x["cues"]} cues, {x["playlists"]} playlists"; }
+        SyncFound.Text = $"{Side("rekordbox")}\n{Side("djay")}\n{scan["matched"]} tracks in both apps · {scan["playlists_paired"]} playlists paired · {scan["unmatched_rekordbox"]} only in rekordbox · {scan["unmatched_djay"]} only in djay";
+        var expl = scan["explanation"]?.ToString();
+        SyncExplain.Message = expl ?? "";
+        SyncExplain.IsOpen = !string.IsNullOrEmpty(expl);
+        var samples = scan["sample_unmatched_rekordbox"]!.AsArray().Select(x => "rekordbox only: " + x)
+            .Concat(scan["sample_unmatched_djay"]!.AsArray().Select(x => "djay only: " + x))
+            .Concat(scan["rekordbox"]!["warnings"]!.AsArray().Select(x => "rekordbox warning: " + x))
+            .Concat(scan["djay"]!["warnings"]!.AsArray().Select(x => "djay warning: " + x));
+        SyncSamples.Text = string.Join("\n", samples);
         var ops = r["ops_view"]!.AsArray().Count;
         SyncOps.ItemsSource = items;
-        SyncHeadline.Text = ops == 0 && items.Count == 0 ? "Everything is in step." : $"{ops} changes ready to write";
+        var matched = scan["matched"]!.GetValue<int>();
+        SyncHeadline.Text = ops > 0 ? $"{ops} changes ready to write" : matched == 0 ? "Nothing to compare yet" : items.Count == 0 ? $"No differences in the {matched} shared tracks" : "Nothing can be written right now";
         ApplyButton.Content = ops == 0 ? "Save this as in sync" : $"Write {ops} changes";
         ApplyButton.Visibility = Visibility.Visible;
         SyncInitial.Visibility = plan["conflicts"]!.AsArray().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void Sync_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync(null);
+
+    private async void Diagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        var r = await Run("Collecting diagnostics…", () => Bridge.CallAsync("diagnostics"));
+        if (r?["text"]?.ToString() is not string text) return;
+        var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        dp.SetText(text);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+        DiagButton.Content = "Diagnostics copied";
+    }
     private async void InitialRb_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync("rekordbox");
     private async void InitialDj_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync("djay");
 
