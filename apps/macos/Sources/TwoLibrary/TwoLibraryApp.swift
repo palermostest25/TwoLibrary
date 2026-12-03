@@ -32,7 +32,7 @@ struct TwoLibraryApp: App {
         Window("TwoLibrary", id: "main") {
             MainWindow().environmentObject(model)
         }
-        .defaultSize(width: 860, height: 560)
+        .defaultSize(width: 1100, height: 720)
 
         MenuBarExtra {
             MenuBarContent().environmentObject(model)
@@ -41,8 +41,5 @@ struct TwoLibraryApp: App {
                 .accessibilityLabel("TwoLibrary: \(model.status.label)")
         }
 
-        Window("USB Export", id: "usb") {
-            USBView().padding().frame(minWidth: 640, minHeight: 420)
-        }
     }
 }

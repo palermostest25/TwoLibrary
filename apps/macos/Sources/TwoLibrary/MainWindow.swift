@@ -1,0 +1,172 @@
+import AppKit
+import SwiftUI
+
+enum Pane: String, CaseIterable, Identifiable, Hashable {
+    case home = "Home"
+    case usb = "USB Converter"
+    case libraries = "Libraries"
+    case sync = "Sync"
+    case conflicts = "Conflicts"
+    case backups = "Backups"
+    case settings = "Settings"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .home: return "house"
+        case .usb: return "externaldrive"
+        case .libraries: return "music.note.list"
+        case .sync: return "arrow.triangle.2.circlepath"
+        case .conflicts: return "exclamationmark.triangle"
+        case .backups: return "clock.arrow.circlepath"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+struct MainWindow: View {
+    @EnvironmentObject var model: AppModel
+    @State private var pane: Pane? = {
+        // TWOLIBRARY_START_PANE=usb opens a specific page (used by the CI UI test).
+        if let want = ProcessInfo.processInfo.environment["TWOLIBRARY_START_PANE"]?.lowercased() {
+            return Pane.allCases.first { $0.rawValue.lowercased().hasPrefix(want) } ?? .home
+        }
+        return .home
+    }()
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $pane) {
+                ForEach(Pane.allCases) { p in
+                    NavigationLink(value: p) {
+                        Label(p.rawValue, systemImage: p.symbol)
+                            .badge(p == .conflicts ? model.conflicts.count : 0)
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190)
+            .safeAreaInset(edge: .bottom) {
+                if let b = model.busy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .padding(8)
+                }
+            }
+        } detail: {
+            Group {
+                switch pane ?? .home {
+                case .home: HomeView(pane: $pane)
+                case .usb: USBConverterView()
+                case .libraries: LibrariesView()
+                case .sync: SyncView()
+                case .conflicts: ConflictsView()
+                case .backups: BackupsView()
+                case .settings: SettingsView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(minWidth: 900, minHeight: 600)
+        .alert("TwoLibrary", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+}
+
+struct Card<Content: View>: View {
+    let title: String
+    let symbol: String
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: symbol).font(.headline)
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor), lineWidth: 0.5))
+    }
+}
+
+struct HomeView: View {
+    @EnvironmentObject var model: AppModel
+    @Binding var pane: Pane?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: model.status.symbol).font(.system(size: 34)).foregroundStyle(model.status.tint)
+                    VStack(alignment: .leading) {
+                        Text(model.status.label).font(.title2.bold())
+                        Text(model.status.message).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { Task { await model.refreshStatus() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 16) {
+                    AppCard(name: "rekordbox", side: "rekordbox", path: model.config?.rekordbox_db, running: model.status.rekordbox_running)
+                    AppCard(name: "djay Pro", side: "djay", path: model.config?.djay_db, running: model.status.djay_running)
+                }
+                Card(title: "USB sticks", symbol: "externaldrive") {
+                    if model.volumes.isEmpty {
+                        Text("Plug in a USB stick exported from djay Pro (OneLibrary). It appears here automatically.").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.volumes) { v in
+                            HStack {
+                                Image(systemName: v.converted ? "checkmark.seal.fill" : (v.has_onelibrary ? "externaldrive.fill" : "externaldrive")).foregroundStyle(v.converted ? .green : .accentColor)
+                                VStack(alignment: .leading) {
+                                    Text(v.name).bold()
+                                    Text(v.stateText).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if v.has_onelibrary {
+                                    Button(v.converted ? "Open" : "Convert…") {
+                                        pane = .usb
+                                        Task { await model.select(volume: v.path) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    Button { pane = .sync; Task { await model.planSync() } } label: { Label("Preview sync", systemImage: "arrow.triangle.2.circlepath") }
+                        .controlSize(.large)
+                    Button { model.switchTo("rekordbox") } label: { Label("Open rekordbox", systemImage: "arrow.right.circle") }
+                    Button { model.switchTo("djay") } label: { Label("Open djay Pro", systemImage: "arrow.right.circle") }
+                }
+            }
+            .padding(20)
+        }
+    }
+}
+
+struct AppCard: View {
+    @EnvironmentObject var model: AppModel
+    let name: String
+    let side: String
+    let path: String?
+    let running: Bool?
+
+    var body: some View {
+        Card(title: name, symbol: side == "djay" ? "opticaldisc" : "music.note") {
+            if let p = path {
+                Text(p).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                HStack {
+                    Circle().fill(running == true ? Color.green : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
+                    Text(running == nil ? "State unknown" : (running! ? "Open" : "Closed")).font(.caption)
+                    Spacer()
+                    Button("Change…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }.controlSize(.small)
+                }
+            } else {
+                Text("No \(name) library found in the usual place.").foregroundStyle(.secondary)
+                Button("Choose library…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }
+            }
+        }
+    }
+}

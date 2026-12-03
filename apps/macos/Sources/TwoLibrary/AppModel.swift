@@ -3,25 +3,63 @@ import CTwoLibrary
 import Foundation
 import ServiceManagement
 
-/// Observable state shared by the menu bar and the main window. All bridge
-/// calls run off the main thread.
+/// Everything the windows and the menu bar show. Bridge calls run on a
+/// background queue; results are published on the main actor.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var status = AgentStatus.unknown
+    // Status and settings
+    @Published var status = AgentStatus.starting
     @Published var config: Config?
-    @Published var plan: SyncPlan?
+    @Published var errorMessage: String?
+    @Published var busy: String?
+
+    // USB
+    @Published var volumes: [UsbVolume] = []
+    @Published var selectedVolume: String?
+    @Published var usbPlan: UsbPlan?
+    @Published var usbPlanError: String?
+    @Published var usbResult: UsbApplyReport?
+    @Published var usbVerify: UsbVerify?
+    @Published var existingPolicy = "ask"
+    @Published var includeWithoutAnalysis = false
+
+    // Libraries and sync
+    @Published var libraries: [String: LibraryData] = [:]
+    @Published var libraryErrors: [String: String] = [:]
+    @Published var syncPlan: SidePlanResult?
+    @Published var syncResult: SyncApplyReport?
     @Published var conflicts: [StoredConflict] = []
-    @Published var journal: [JournalEntry] = []
-    @Published var doctorText = ""
-    @Published var busy = false
-    @Published var lastError: String?
-    @Published var lastSuccess: String?
+    @Published var backups: [BackupEntry] = []
 
     private var agent: UnsafeMutableRawPointer?
+    private var observers: [NSObjectProtocol] = []
 
     init() {
-        Task { await refreshAll() }
         startAgent()
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in await self?.refreshVolumes() }
+            })
+        }
+        Task {
+            await refreshConfig()
+            await refreshVolumes()
+            await refreshStatus()
+        }
+    }
+
+    // MARK: plumbing
+
+    private func run<T>(_ label: String, _ work: @escaping () throws -> T) async -> T? {
+        busy = label
+        defer { busy = nil }
+        do {
+            return try await Bridge.run(work)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
     }
 
     func startAgent() {
@@ -41,116 +79,185 @@ final class AppModel: ObservableObject {
         agent = nil
     }
 
-    private func perform(_ label: String, _ work: @escaping () throws -> Void) async {
-        busy = true
-        defer { busy = false }
-        do {
-            try await Bridge.run(work)
-            lastError = nil
-        } catch {
-            lastError = "\(label): \(error.localizedDescription)"
-        }
+    // MARK: status and settings
+
+    func refreshStatus() async {
+        if let s = await run("Checking libraries…", { try Bridge.decode(AgentStatus.self, "status") }) { status = s }
     }
 
-    func refreshAll() async {
-        await perform("Status") {
-            let st = try Bridge.decode(AgentStatus.self, "status")
-            let cfg = try Bridge.decode(Config.self, "config_get")
-            let c = try Bridge.decode([StoredConflict].self, "conflicts")
-            let j = try Bridge.decode([JournalEntry].self, "journal", ["limit": 50])
-            Task { @MainActor in
-                self.status = st
-                self.config = cfg
-                self.conflicts = c
-                self.journal = j
-            }
-        }
-    }
-
-    func runDoctor() async {
-        await perform("Doctor") {
-            let any = try Bridge.call("doctor")
-            let data = try JSONSerialization.data(withJSONObject: any, options: [.prettyPrinted, .sortedKeys])
-            let text = String(decoding: data, as: UTF8.self)
-            Task { @MainActor in self.doctorText = text }
-        }
-    }
-
-    /// Plan only; the user reviews the preview before anything is written.
-    func planSync(initialSource: String? = nil) async {
-        await perform("Plan") {
-            var args: [String: Any] = [:]
-            if let s = initialSource {
-                args["initial_cues"] = s
-                args["initial_playlists"] = s
-            }
-            let r = try Bridge.decode(SidePlanResult.self, "sync_plan", args)
-            Task { @MainActor in self.plan = r.plan }
-        }
-    }
-
-    func applyPlan() async {
-        guard let p = plan else { return }
-        await perform("Sync") {
-            _ = try Bridge.call("sync_apply", ["plan_id": p.plan_id])
-            Task { @MainActor in
-                self.plan = nil
-                self.lastSuccess = Date().formatted(date: .omitted, time: .shortened)
-            }
-        }
-        await refreshAll()
-    }
-
-    func resolve(_ id: String, keep: String) async {
-        await perform("Resolve") { _ = try Bridge.call("resolve_conflict", ["conflict_id": id, "keep": keep]) }
-        await refreshAll()
-    }
-
-    /// Controlled switch: waits for the other app to quit, syncs what is
-    /// validated, then opens the target. Never force-quits anything.
-    func switchTo(_ side: String) async {
-        await perform("Switch") { _ = try Bridge.call("switch", ["to": side, "timeout_secs": 900, "launch": true]) }
-        await refreshAll()
-    }
-
-    func open(_ side: String) {
-        Task { await switchTo(side) }
+    func refreshConfig() async {
+        if let c = await run("Loading settings…", { try Bridge.decode(Config.self, "config_get") }) { config = c }
     }
 
     func setConfig(_ patch: [String: Any]) async {
-        await perform("Settings") {
-            let cfg = try Bridge.decode(Config.self, "config_set", patch)
-            Task { @MainActor in self.config = cfg }
-        }
-        if let login = patch["start_at_login"] as? Bool {
-            // Opt-in only; never enabled by default.
-            LoginItem.set(login)
-        }
-        await refreshAll()
-    }
-
-    func togglePerformanceLock() async {
-        await setConfig(["performance_lock": !(config?.performance_lock ?? false)])
+        if let c = await run("Saving…", { try Bridge.decode(Config.self, "config_set", patch) }) { config = c }
+        if let login = patch["start_at_login"] as? Bool { LoginItem.set(login) }
+        await refreshStatus()
     }
 
     func chooseLibrary(_ key: String) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = true
-        panel.message = key == "rekordbox_db" ? "Choose rekordbox master.db" : "Choose djay MediaLibrary.db"
+        panel.showsHiddenFiles = true
+        panel.message = key == "rekordbox_db" ? "Choose rekordbox’s master.db (usually ~/Library/Pioneer/rekordbox)" : "Choose djay’s MediaLibrary.db (inside ~/Music/djay)"
         if panel.runModal() == .OK, let url = panel.url {
-            Task { await setConfig([key: url.path]) }
+            Task {
+                await setConfig([key: url.path])
+                libraries = [:]
+            }
+        }
+    }
+
+    // MARK: USB
+
+    func refreshVolumes() async {
+        guard let v = await run("Looking for USB sticks…", { try Bridge.decode([UsbVolume].self, "usb_volumes") }) else { return }
+        volumes = v
+        if let sel = selectedVolume, !v.contains(where: { $0.path == sel }) {
+            selectedVolume = nil
+            usbPlan = nil
+        }
+        if selectedVolume == nil, let first = v.first(where: { $0.has_onelibrary }) {
+            await select(volume: first.path)
+        }
+    }
+
+    func select(volume path: String) async {
+        selectedVolume = path
+        usbPlan = nil
+        usbResult = nil
+        usbVerify = nil
+        usbPlanError = nil
+        await dryRun()
+    }
+
+    private var usbOptions: [String: Any] {
+        ["convert": ["include_without_analysis": includeWithoutAnalysis], "existing": existingPolicy, "profile": "xdj-rr"]
+    }
+
+    /// Reads the stick and works out exactly what a conversion would do.
+    func dryRun() async {
+        guard let path = selectedVolume, let vol = volumes.first(where: { $0.path == path }), vol.has_onelibrary || vol.has_legacy else { return }
+        let opts = usbOptions
+        busy = "Reading the stick…"
+        defer { busy = nil }
+        do {
+            usbPlan = try await Bridge.run { try Bridge.decode(UsbPlan.self, "usb_plan", ["volume": path, "options": opts]) }
+            usbPlanError = nil
+        } catch {
+            usbPlan = nil
+            usbPlanError = error.localizedDescription
+        }
+    }
+
+    func convert() async {
+        guard let p = usbPlan, p.action == "write" else { return }
+        let id = p.plan_id
+        if let r = await run("Converting and verifying…", { try Bridge.decode(UsbApplyReport.self, "usb_apply", ["plan_id": id]) }) {
+            usbResult = r
+            await refreshVolumes()
+            await dryRun()
+        }
+    }
+
+    func verify() async {
+        guard let path = selectedVolume else { return }
+        usbVerify = await run("Verifying…", { try Bridge.decode(UsbVerify.self, "usb_verify", ["volume": path]) })
+    }
+
+    func recover() async {
+        guard let path = selectedVolume else { return }
+        _ = await run("Recovering…", { try Bridge.call("usb_recover", ["volume": path]) })
+        await refreshVolumes()
+        await dryRun()
+    }
+
+    func eject() async {
+        guard let path = selectedVolume else { return }
+        if await run("Ejecting…", { try Bridge.call("usb_eject", ["volume": path]) }) != nil {
+            selectedVolume = nil
+            usbPlan = nil
+            await refreshVolumes()
+        }
+    }
+
+    // MARK: libraries
+
+    func loadLibrary(_ side: String, force: Bool = false) async {
+        if libraries[side] != nil && !force { return }
+        busy = "Reading \(side == "djay" ? "djay" : "rekordbox")…"
+        defer { busy = nil }
+        do {
+            libraries[side] = try await Bridge.run { try Bridge.decode(LibraryData.self, "library_browse", ["side": side]) }
+            libraryErrors[side] = nil
+        } catch {
+            libraryErrors[side] = error.localizedDescription
         }
     }
 
     func exportXML(from side: String) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "rekordbox.xml"
-        panel.message = "Derived interchange file. TwoLibrary never imports it into rekordbox."
+        panel.message = "A rekordbox XML file you can import in rekordbox (File › Import › rekordbox xml)."
         if panel.runModal() == .OK, let url = panel.url {
-            Task { await perform("XML export") { _ = try Bridge.call("xml_export", ["from": side, "out": url.path]) } }
+            Task { _ = await run("Exporting…", { try Bridge.call("xml_export", ["from": side, "out": url.path]) }) }
+        }
+    }
+
+    // MARK: sync
+
+    func planSync(initialSource: String? = nil) async {
+        var args: [String: Any] = [:]
+        if let s = initialSource {
+            args["initial_cues"] = s
+            args["initial_playlists"] = s
+        }
+        syncResult = nil
+        syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan", args) })
+        await refreshConflicts()
+    }
+
+    func applySync() async {
+        guard let p = syncPlan else { return }
+        let id = p.plan.plan_id
+        if let r = await run("Writing changes (with backup)…", { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }) {
+            syncResult = r
+            syncPlan = nil
+            libraries = [:]
+            await refreshStatus()
+            await refreshBackups()
+        }
+    }
+
+    func refreshConflicts() async {
+        if let c = await run("Loading conflicts…", { try Bridge.decode([StoredConflict].self, "conflicts") }) { conflicts = c }
+    }
+
+    func resolve(_ id: String, keep: String) async {
+        _ = await run("Resolving…", { try Bridge.call("resolve_conflict", ["conflict_id": id, "keep": keep]) })
+        await refreshConflicts()
+        await planSync()
+    }
+
+    func switchTo(_ side: String) {
+        Task { _ = await run("Waiting for the other app to quit…", { try Bridge.call("switch", ["to": side, "timeout_secs": 900, "launch": true]) }) }
+    }
+
+    // MARK: backups
+
+    func refreshBackups() async {
+        if let b = await run("Loading backups…", { try Bridge.decode([BackupEntry].self, "backups") }) { backups = b }
+    }
+
+    func restore(_ b: BackupEntry) async {
+        let side = b.side
+        let dir = b.dir
+        if await run("Restoring backup…", { try Bridge.call("backup_restore", ["side": side, "dir": dir]) }) != nil {
+            libraries = [:]
+            await refreshBackups()
+            await refreshStatus()
         }
     }
 }
