@@ -51,7 +51,8 @@ Download from the CI artifacts or a release:
   right-click → Open. The CLI is inside the app at
   `TwoLibrary.app/Contents/Resources/bin/twolibrary`.
 - **Windows 10/11 x64**: `TwoLibrary-<version>-windows-x64.msi`, a per-user
-  install that needs no admin rights, plus `twolibrary-cli-...zip`.
+  install that needs no admin rights. The CLI is installed as
+  `twolibrary-cli.exe`; `twolibrary-cli-...zip` contains it alone.
 
 ## Command line
 

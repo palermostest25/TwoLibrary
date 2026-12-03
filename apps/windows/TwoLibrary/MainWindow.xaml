@@ -22,7 +22,7 @@
                 <NavigationViewItem Content="Libraries" Tag="libraries" Icon="Library" />
                 <NavigationViewItem Content="Conflicts" Tag="conflicts" Icon="Important" />
                 <NavigationViewItem Content="USB" Tag="usb" Icon="MapDrive" />
-                <NavigationViewItem Content="Backups" Tag="backups" Icon="History" />
+                <NavigationViewItem Content="Backups" Tag="backups" Icon="Clock" />
                 <NavigationViewItem Content="Settings" Tag="settings" Icon="Setting" />
             </NavigationView.MenuItems>
             <ScrollViewer Padding="20">

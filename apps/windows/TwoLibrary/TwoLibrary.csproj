@@ -28,8 +28,10 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Native core, produced by cargo before dotnet publish. -->
-    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary_bridge.dll" Link="twolibrary_bridge.dll" CopyToOutputDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
-    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary.exe" Link="twolibrary.exe" CopyToOutputDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
+    <!-- Native core and CLI, produced by cargo before dotnet publish. The CLI is
+         renamed twolibrary-cli.exe: Windows file names are case-insensitive and
+         would clash with TwoLibrary.exe. -->
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary_bridge.dll" Link="twolibrary_bridge.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\..\target\$(RustTarget)\release\twolibrary.exe" Link="twolibrary-cli.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(RustTarget)' != ''" />
   </ItemGroup>
 </Project>

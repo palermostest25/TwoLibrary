@@ -22,8 +22,10 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            List(Section.allCases, selection: $section) { s in
-                Label(s.rawValue, systemImage: s.symbol).tag(s)
+            List(selection: $section) {
+                ForEach(Section.allCases) { s in
+                    NavigationLink(value: s) { Label(s.rawValue, systemImage: s.symbol) }
+                }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
         } detail: {

@@ -84,7 +84,7 @@ jobs:
         run: |
           $msi = Get-ChildItem dist\*.msi | Select-Object -First 1
           Start-Process msiexec.exe -Wait -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v install.log"
-          $exe = "$env:LOCALAPPDATA\Programs\TwoLibrary\twolibrary.exe"
+          $exe = "$env:LOCALAPPDATA\Programs\TwoLibrary\twolibrary-cli.exe"
           if (-not (Test-Path $exe)) { Get-Content install.log -Tail 50; throw "not installed" }
           & $exe --version
           & $exe --json compat

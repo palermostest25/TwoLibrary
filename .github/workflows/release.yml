@@ -1,7 +1,7 @@
 name: release
 
-# Builds release artifacts for a version tag and attaches them to a DRAFT
-# GitHub release. Publishing the draft is a manual decision.
+# Builds the macOS DMG, Windows MSI, CLI zip and SBOM for a version tag,
+# then publishes them as a GitHub (pre-)release with checksums.
 on:
   push:
     tags: ["v*"]
@@ -13,18 +13,24 @@ jobs:
   build:
     uses: ./.github/workflows/ci.yml
 
-  draft:
+  publish:
     needs: build
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Checksums
+      - name: Collect files and checksums
         run: |
-          cd artifacts
-          find . -type f ! -name '*.sha256' -exec sha256sum {} + > SHA256SUMS.txt
+          mkdir -p release
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.zip' -o -name '*.cdx.json' \) -exec cp {} release/ \;
+          cd release
+          sha256sum * > SHA256SUMS.txt
+          ls -la
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
-          files: artifacts/**/*
+          name: TwoLibrary ${{ github.ref_name }}
+          body_path: docs/RELEASE_NOTES.md
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
+          files: release/*
