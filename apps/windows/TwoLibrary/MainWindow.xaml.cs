@@ -440,8 +440,8 @@ public sealed partial class MainWindow : Window
 
         int N(JsonNode? n) => n?.GetValue<int>() ?? 0;
         string Stats(string k) { var x = scan[k]!; return $"{N(x["tracks"]):N0} tracks · {N(x["cues"]):N0} cues · {N(x["playlists"]):N0} playlists"; }
-        RbVersion.Text = "Version " + (scan["rekordbox"]!["app_version"]?.ToString() ?? "unknown");
-        DjVersion.Text = "Version " + (scan["djay"]!["app_version"]?.ToString() ?? "unknown");
+        RbVersion.Text = scan["rekordbox"]!["app_version"] is JsonNode rv ? "Version " + rv : "";
+        DjVersion.Text = scan["djay"]!["app_version"] is JsonNode dv ? "Version " + dv : "";
         RbStats.Text = Stats("rekordbox");
         DjStats.Text = Stats("djay");
 

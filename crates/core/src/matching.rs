@@ -173,10 +173,8 @@ pub fn reconcile_with(
         if rb_ok && dj_ok {
             used_rb.insert(m.rekordbox.clone().unwrap());
             used_dj.insert(m.djay.clone().unwrap());
-            report.pairs.push(TrackMapping {
-                method: MatchMethod::ExistingMapping,
-                ..m.clone()
-            });
+            // Keep how the pair was first made (file, metadata, user...).
+            report.pairs.push(m.clone());
         } else if m.rekordbox.is_some() && m.djay.is_some() {
             report.dormant.push(m.clone());
             // Keep the surviving half reserved so it is not re-paired with a
