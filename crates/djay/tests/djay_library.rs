@@ -494,3 +494,58 @@ fn reads_unfamiliar_layouts_by_record_class() {
     assert!(!s.cues.contains_key("k4"));
     assert!(s.warnings.iter().any(|w| w.contains("1 djay cue records")));
 }
+
+/// Text with multi-byte characters anywhere in a record must not crash the
+/// reader (regression: byte slicing inside a character).
+#[test]
+fn multibyte_text_in_records() {
+    use twolibrary_djay::synth::{obj, title_id, SynthLibrary};
+    use twolibrary_djay::tsaf::Value;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("MediaLibrary.db");
+    let mut l = SynthLibrary::create(&db).unwrap();
+    for (i, t) in [
+        "日本語の曲",
+        "Café del Mar",
+        "Ünïcödé ★",
+        "fil\u{e9}:x",
+        "/Users/é/ß.mp3",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let k = format!("k{i}");
+        l.put(
+            "mediaItemTitleIDs",
+            &k,
+            title_id(&k, t, "Ärtist 名前", 100.0),
+        )
+        .unwrap();
+        l.put(
+            "localMediaItemLocations",
+            &k,
+            obj(
+                "ADCMediaItemLocation",
+                vec![
+                    ("uuid", Value::Str(k.clone())),
+                    ("note", Value::Str(t.to_string())),
+                    (
+                        "sourceURIs",
+                        Value::Array {
+                            tag: 0x0b,
+                            items: vec![Value::Url(format!("file:///Users/dj/{t}.mp3"))],
+                        },
+                    ),
+                ],
+            ),
+        )
+        .unwrap();
+    }
+    drop(l);
+    let r = read_path(&db, Default::default()).unwrap();
+    assert_eq!(r.snapshot.tracks.len(), 5);
+    assert_eq!(
+        r.snapshot.tracks["k0"].local_path.as_deref(),
+        Some("/Users/dj/日本語の曲.mp3")
+    );
+}

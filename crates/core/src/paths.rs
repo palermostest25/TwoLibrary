@@ -80,7 +80,9 @@ pub fn normalize_location(raw: &str) -> Option<String> {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if s.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -163,6 +165,24 @@ pub fn safe_relative(rel: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multibyte_inputs_do_not_panic() {
+        for raw in [
+            "日本語",
+            "é",
+            "fïle://x",
+            "ローカル/パス.mp3",
+            "/Users/ü/ß.mp3",
+            "file://ö",
+        ] {
+            let _ = super::normalize_location(raw);
+        }
+        assert_eq!(
+            super::normalize_location("/Users/dj/日本語.mp3").as_deref(),
+            Some("/Users/dj/日本語.mp3")
+        );
+    }
+
     use super::*;
 
     #[test]

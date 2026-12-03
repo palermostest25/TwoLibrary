@@ -259,8 +259,30 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
     })
 }
 
+thread_local! {
+    static LAST_PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// Handle a JSON request; used by the C ABI and by tests.
 pub fn call_json(request: &str) -> String {
+    // Record where a panic happened so the message can say so.
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let msg = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            let at = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            LAST_PANIC.with(|p| *p.borrow_mut() = format!("{msg} at {at}"));
+            eprintln!("TwoLibrary panic: {msg} at {at}");
+        }));
+    });
     let res = std::panic::catch_unwind(|| match serde_json::from_str::<Request>(request) {
         Ok(r) => dispatch(r).map_err(|e| e.to_string()),
         Err(e) => Err(format!("bad request: {e}")),
@@ -269,7 +291,8 @@ pub fn call_json(request: &str) -> String {
         Ok(Ok(v)) => json!({"ok": true, "result": v}),
         Ok(Err(e)) => json!({"ok": false, "error": e}),
         Err(_) => {
-            json!({"ok": false, "error": "internal error (panic) — please report with the log"})
+            let detail = LAST_PANIC.with(|p| p.borrow().clone());
+            json!({"ok": false, "error": format!("TwoLibrary hit an internal error. Please send this message to the developer: {detail}")})
         }
     };
     v.to_string()

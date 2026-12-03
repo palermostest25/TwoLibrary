@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Fix a crash reading djay records with multi-byte text (byte slicing
+  inside a character); same fix for path prefixes.
+- Internal errors report the panic message and location.
+
 ## 0.3.0
 
 - djay: class-based reader (collections found by record class, file

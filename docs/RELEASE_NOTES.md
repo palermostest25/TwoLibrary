@@ -1,4 +1,9 @@
-**TwoLibrary 0.3.0 (pre-release): sync that works with djay Pro 6, and a Liquid Glass look on macOS.**
+**TwoLibrary 0.3.1 (pre-release): sync that works with djay Pro 6, and a Liquid Glass look on macOS.**
+
+Fixed in 0.3.1: comparing libraries crashed ("internal error (panic)") when
+a djay record contained text with characters such as Japanese or accented
+letters. Internal errors now say where they happened.
+
 
 New in 0.3.0:
 
@@ -27,9 +32,9 @@ New in 0.3.0:
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.3.0-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
-| `TwoLibrary-0.3.0-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
-| `twolibrary-cli-0.3.0-windows-x64.zip` | Optional command-line tool. |
+| `TwoLibrary-0.3.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
+| `TwoLibrary-0.3.1-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
+| `twolibrary-cli-0.3.1-windows-x64.zip` | Optional command-line tool. |
 
 **First launch on macOS:** the app isn't signed with an Apple Developer ID yet.
 Open it once, then go to System Settings → Privacy & Security → **Open

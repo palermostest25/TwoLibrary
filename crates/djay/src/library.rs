@@ -366,7 +366,7 @@ const AUDIO_EXT: [&str; 12] = [
 ];
 
 fn looks_like_file(s: &str) -> bool {
-    if s.len() > 5 && s[..5].eq_ignore_ascii_case("file:") {
+    if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
         return true;
     }
     let lower = s.to_ascii_lowercase();
