@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Liquid Glass on macOS 26 (built with the macOS 26 SDK), translucent

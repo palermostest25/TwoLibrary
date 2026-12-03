@@ -335,8 +335,14 @@ fn explain(r: &ScanReport) -> Option<String> {
     }
     if r.matched == 0 {
         return Some(format!(
-            "None of the {} rekordbox tracks matched any of the {} djay tracks. Tracks are matched by their audio file; if both apps use the same files, the file locations below should look alike. Use “Copy diagnostics” and send the report so the matching can be fixed.",
-            r.rekordbox.tracks, r.djay.tracks
+            "None of the {} rekordbox tracks matched any of the {} djay tracks. Tracks match when they use the same audio file, or have the same title, artist and length. {}If both apps really share tracks, use “Copy diagnostics” and send the report.",
+            r.rekordbox.tracks,
+            r.djay.tracks,
+            if r.suggestions > 0 {
+                "Check the possible matches below and pair the right ones. "
+            } else {
+                ""
+            }
         ));
     }
     None
