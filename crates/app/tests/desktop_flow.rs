@@ -54,7 +54,13 @@ fn world() -> World {
     drop(c);
     let dj_db = dir.path().join("MediaLibrary.db");
     let mut l = twolibrary_djay::synth::SynthLibrary::create(&dj_db).unwrap();
-    let enc = m.replace(' ', "%20");
+    // A proper file URL on every platform: file:///C:/... or file:///Users/...
+    let fwd = m.replace('\\', "/");
+    let enc = format!(
+        "{}{}",
+        if fwd.starts_with('/') { "" } else { "/" },
+        fwd.replace(' ', "%20")
+    );
     for (i, key) in ["a1", "b2", "c3"].iter().enumerate() {
         l.add_track(
             key,

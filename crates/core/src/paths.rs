@@ -31,7 +31,10 @@ pub fn normalize_location(raw: &str) -> Option<String> {
         // file:///Users/x, file://localhost/Users/x, file:///C:/x, file://server/share/x
         let rest = strip_prefix_ci(rest, "localhost").unwrap_or(rest);
         let decoded = percent_decode_str(rest).decode_utf8().ok()?.into_owned();
-        if let Some(tail) = decoded.strip_prefix('/') {
+        if is_drive_path(&decoded) {
+            // Non-standard but seen in the wild: file://C:\Music\x.mp3
+            decoded
+        } else if let Some(tail) = decoded.strip_prefix('/') {
             if is_drive_path(tail) {
                 tail.to_string()
             } else {
@@ -183,6 +186,18 @@ mod tests {
         assert_eq!(
             normalize_location("\\\\server\\share\\x.mp3").unwrap(),
             "//server/share/x.mp3"
+        );
+        // djay Pro for Windows (published djay-connect fixture): escaped backslashes.
+        assert_eq!(
+            normalize_location(
+                "file:///D:%5CNP3-TEST-MP3%5C14187302_Voodoo_People_(Pendulum_Mix).mp3"
+            )
+            .unwrap(),
+            "D:/NP3-TEST-MP3/14187302_Voodoo_People_(Pendulum_Mix).mp3"
+        );
+        assert_eq!(
+            normalize_location("file://C:\\Music\\x.mp3").unwrap(),
+            "C:/Music/x.mp3"
         );
         assert_eq!(normalize_location("/a/./b/../c.mp3").unwrap(), "/a/c.mp3");
         assert!(normalize_location("spotify:track:123").is_none());
