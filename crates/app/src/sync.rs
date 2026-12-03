@@ -338,7 +338,7 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
         .load_sync_plan(plan_id)?
         .ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
     if !plan.ops.is_empty() && !sess.config.writes_allowed() {
-        return Err(AppError::Blocked("writes are not enabled; turn on testing mode (`twolibrary config set experimental-writes true`) or confirm with `twolibrary config set writes-consented true`".into()));
+        return Err(AppError::Blocked("Writing to rekordbox and djay is turned off. Turn on “Write changes to rekordbox and djay” in Settings.".into()));
     }
     let rb = sess.read_side(Side::Rekordbox)?;
     let dj = sess.read_side(Side::Djay)?;

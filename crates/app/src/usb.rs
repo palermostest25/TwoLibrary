@@ -10,9 +10,9 @@ use twolibrary_state::Store;
 use twolibrary_usb::{PlanOptions, UsbPlan};
 
 pub fn key(paths: &Paths, override_key: Option<Passphrase>) -> Result<Passphrase> {
-    override_key.or_else(|| keys::get(paths, KeyName::OneLibrary)).ok_or_else(|| {
-        AppError::Config("the OneLibrary passphrase is not configured (set TWOLIBRARY_ONELIBRARY_KEY or run `twolibrary keys set onelibrary`)".into())
-    })
+    override_key
+        .or_else(|| keys::get(paths, KeyName::OneLibrary))
+        .ok_or_else(|| AppError::Config("The USB database passphrase is missing.".into()))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,7 +138,7 @@ pub fn inspect(paths: &Paths, root: &Path, key_override: Option<Passphrase>) -> 
         }
     }
     if ins.pending_journal {
-        notes.push("an interrupted conversion is pending; run `twolibrary usb recover`".into());
+        notes.push("A previous conversion was interrupted — press Recover.".into());
     }
     ins.notes = notes;
     ins

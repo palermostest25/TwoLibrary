@@ -111,14 +111,14 @@ impl Config {
     pub fn rekordbox_db_or_err(&self) -> Result<&Path> {
         self.rekordbox_db.as_deref().ok_or_else(|| {
             AppError::Config(
-                "no rekordbox library selected (twolibrary config set rekordbox-db <path>)".into(),
+                "No rekordbox library found — choose it on the Home page (the USB Converter works without it).".into(),
             )
         })
     }
     pub fn djay_db_or_err(&self) -> Result<&Path> {
         self.djay_db.as_deref().ok_or_else(|| {
             AppError::Config(
-                "no djay library selected (twolibrary config set djay-db <path>)".into(),
+                "No djay library found — choose it on the Home page (the USB Converter works without it).".into(),
             )
         })
     }

@@ -40,9 +40,8 @@ pub fn verify_stick(root: &Path, key: Option<&Passphrase>) -> StickVerification 
         return v;
     };
     if stick.journal().exists() {
-        v.errors.push(
-            "an interrupted TwoLibrary write is pending; run `twolibrary usb recover`".into(),
-        );
+        v.errors
+            .push("a previous conversion was interrupted — recover it first".into());
     }
     v.has_onelibrary = stick.onelibrary_db().is_file();
     let pdb = match std::fs::read(stick.export_pdb()) {

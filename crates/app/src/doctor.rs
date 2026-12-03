@@ -140,9 +140,7 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
         })
         .unwrap_or_default();
     if !journals.is_empty() {
-        notes.push(
-            "An unfinished write journal exists; run `twolibrary recover` before syncing.".into(),
-        );
+        notes.push("An unfinished write was found; recover it before syncing.".into());
     }
     DoctorReport {
         version: env!("CARGO_PKG_VERSION").into(),

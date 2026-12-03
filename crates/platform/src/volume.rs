@@ -26,7 +26,16 @@ impl VolumeInfo {
 pub fn probe(root: &Path) -> std::io::Result<VolumeInfo> {
     let available = fs4::available_space(root).ok();
     let total = fs4::total_space(root).ok();
-    let (identity, fs) = os_probe(root)?;
+    // Some drive mappings (subst, network shares) refuse the OS volume query;
+    // fall back to a path-based identity instead of failing.
+    let (identity, fs) = match os_probe(root) {
+        Ok(v) => v,
+        Err(_) if root.exists() => (
+            format!("path:{}:{}", root.display(), total.unwrap_or(0)),
+            None,
+        ),
+        Err(e) => return Err(e),
+    };
     Ok(VolumeInfo {
         identity,
         filesystem: fs,
@@ -91,7 +100,11 @@ fn os_probe(root: &Path) -> std::io::Result<(String, Option<String>)> {
     let wide: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut vol = [0u16; 261];
     if unsafe { GetVolumePathNameW(wide.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) } == 0 {
-        return Err(std::io::Error::last_os_error());
+        // Use the drive root itself ("E:\\").
+        let s = root.to_string_lossy();
+        let drive: String = s.chars().take(2).collect();
+        let r: Vec<u16> = format!("{drive}\\").encode_utf16().chain(Some(0)).collect();
+        vol[..r.len()].copy_from_slice(&r);
     }
     let mut serial: u32 = 0;
     let mut fsname = [0u16; 64];
