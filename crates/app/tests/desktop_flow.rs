@@ -95,6 +95,8 @@ fn world() -> World {
     sess.rekordbox_key = Some(twolibrary_platform::sqlite::Passphrase(
         "rb-test-key".into(),
     ));
+    // These tests exercise the registry path; testing mode has its own test.
+    sess.config.experimental_writes = false;
     sess.probe = Box::new(FixedProbe {
         rekordbox: Ok(false),
         djay: Ok(false),
@@ -382,4 +384,41 @@ fn conflict_resolution_keeps_the_chosen_side() {
     assert_eq!(p.ops[0].target, Side::Rekordbox);
     apply(&mut w.sess, &p.plan_id).unwrap();
     assert_eq!(rb_cue_ms(&w), vec![9000]);
+}
+
+#[test]
+fn testing_mode_writes_without_registry_entries() {
+    let mut w = world();
+    w.sess.config.experimental_writes = true;
+    let (p, _) = {
+        let o = w.sess.config.sync_options();
+        plan(&mut w.sess, o)
+    }
+    .unwrap();
+    apply(&mut w.sess, &p.plan_id).unwrap();
+    {
+        let c = rusqlite::Connection::open(&w.rb_db).unwrap();
+        c.pragma_update(None, "key", "rb-test-key").unwrap();
+        c.execute("UPDATE djmdCue SET InMsec = 4000 WHERE ID = '101'", [])
+            .unwrap();
+    }
+    let (p, rep) = {
+        let o = w.sess.config.sync_options();
+        plan(&mut w.sess, o)
+    }
+    .unwrap();
+    assert!(rep.djay.write_status.contains("EXPERIMENTAL"));
+    assert_eq!(p.ops.len(), 1, "{p:#?}");
+    // Memory cues and rekordbox tree changes stay unavailable in djay/rekordbox.
+    let caps = twolibrary_app::sync::experimental_capabilities(Side::Djay);
+    assert!(!caps.contains(&Capability::WriteMemoryCues));
+    let r = apply(&mut w.sess, &p.plan_id).unwrap();
+    assert_eq!(r.sides_written, vec!["djay".to_string()]);
+    assert_eq!(r.backups.len(), 1);
+    assert!(
+        std::path::Path::new(&r.backups[0]).exists(),
+        "backup made before writing"
+    );
+    let dj = twolibrary_djay::read_library(&w.dj_db).unwrap().snapshot;
+    assert_eq!(dj.cues["a1"][0].start_us, 4_000_000);
 }

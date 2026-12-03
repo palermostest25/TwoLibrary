@@ -9,8 +9,15 @@ _As of 2026-12-02._ Every capability is **verified**, **experimental**,
 is enabled only for an entry matching **all** of: app, exact version, build,
 platform, and the schema fingerprint printed by `twolibrary doctor`. Entries
 need evidence from the procedure below. Wildcards are rejected and there is
-no production override. **The registry is empty: every desktop write is
-disabled in this release.**
+no override of the registry itself. **The registry is empty.**
+
+**Testing mode** (`experimental_writes`, on by default in 0.x test builds,
+switchable in Settings or with `twolibrary config set experimental-writes
+false`) additionally grants every write path the adapter implements, so the
+real-app validation below can be done. It changes nothing else: writes need
+an explicit apply, the target app closed, a verified backup, a journal and
+read-back verification. rekordbox playlist create/delete/move and djay
+memory cues stay unavailable because they are not implemented.
 
 ## Desktop
 

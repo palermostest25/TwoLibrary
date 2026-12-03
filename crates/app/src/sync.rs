@@ -88,8 +88,62 @@ impl Session {
         }
     }
 
+    /// Validated capabilities, plus (in testing mode) every write path the
+    /// adapter for this side implements.
     pub fn capabilities(&self, snap: &LibrarySnapshot) -> CapabilitySet {
-        self.registry.capabilities_for(&snap.source)
+        let mut caps = self.registry.capabilities_for(&snap.source);
+        if self.config.experimental_writes {
+            caps.extend(experimental_capabilities(snap.side));
+        }
+        caps
+    }
+
+    /// Human-readable write status for one side.
+    pub fn write_status(&self, snap: &LibrarySnapshot) -> String {
+        let validated = self.registry.capabilities_for(&snap.source);
+        if !validated.is_empty() {
+            return "validated for this build".into();
+        }
+        if self.config.experimental_writes {
+            format!(
+                "EXPERIMENTAL writes enabled (testing mode): {} {} is not validated; every write is backed up first",
+                snap.source.app,
+                snap.source.app_version.as_deref().unwrap_or("(version unknown)")
+            )
+        } else {
+            self.registry.explain(&snap.source)
+        }
+    }
+}
+
+/// Write paths each adapter implements (used only in testing mode).
+/// rekordbox playlist create/delete/move and djay memory cues are not
+/// implemented and stay unavailable.
+pub fn experimental_capabilities(side: Side) -> CapabilitySet {
+    use twolibrary_core::compat::Capability::*;
+    match side {
+        Side::Rekordbox => [
+            WriteHotCues,
+            WriteMemoryCues,
+            WriteLoops,
+            WriteCueLabels,
+            WriteCueColors,
+            WritePlaylistEntries,
+            RenamePlaylist,
+        ]
+        .into(),
+        Side::Djay => [
+            WriteHotCues,
+            WriteLoops,
+            WriteCueLabels,
+            WriteCueColors,
+            WritePlaylistEntries,
+            RenamePlaylist,
+            CreatePlaylist,
+            DeletePlaylist,
+            MovePlaylist,
+        ]
+        .into(),
     }
 }
 
@@ -139,8 +193,8 @@ pub struct ScanReport {
     pub matches: MatchReport,
 }
 
-fn summary(s: &LibrarySnapshot, reg: &CompatRegistry) -> SideSummary {
-    let caps = reg.capabilities_for(&s.source);
+fn summary(s: &LibrarySnapshot, sess: &Session) -> SideSummary {
+    let caps = sess.capabilities(s);
     SideSummary {
         app: s.source.app.clone(),
         app_version: s.source.app_version.clone(),
@@ -149,7 +203,7 @@ fn summary(s: &LibrarySnapshot, reg: &CompatRegistry) -> SideSummary {
         cues: s.cues.values().map(|v| v.len()).sum(),
         playlists: s.playlists.len(),
         capabilities: caps.iter().map(|c| format!("{c:?}")).collect(),
-        write_status: reg.explain(&s.source),
+        write_status: sess.write_status(s),
         warnings: s.warnings.clone(),
     }
 }
@@ -183,8 +237,8 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
     }
     let tracks = sess.store.track_mappings()?;
     let report = ScanReport {
-        rekordbox: summary(&rb, &sess.registry),
-        djay: summary(&dj, &sess.registry),
+        rekordbox: summary(&rb, sess),
+        djay: summary(&dj, sess),
         matched: m.pairs.len(),
         ambiguous: m.ambiguous.len(),
         suggestions: m.suggestions.len(),
@@ -251,8 +305,8 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
         .store
         .load_sync_plan(plan_id)?
         .ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
-    if !plan.ops.is_empty() && !sess.config.writes_consented {
-        return Err(AppError::Blocked("writes are not enabled; make a verified backup and confirm with `twolibrary config set writes-consented true`".into()));
+    if !plan.ops.is_empty() && !sess.config.writes_allowed() {
+        return Err(AppError::Blocked("writes are not enabled; turn on testing mode (`twolibrary config set experimental-writes true`) or confirm with `twolibrary config set writes-consented true`".into()));
     }
     let rb = sess.read_side(Side::Rekordbox)?;
     let dj = sess.read_side(Side::Djay)?;

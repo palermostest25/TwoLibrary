@@ -67,15 +67,32 @@ pub struct Config {
     pub performance_lock: bool,
     /// Writes need explicit consent after a verified backup was made.
     pub writes_consented: bool,
+    /// Testing mode: allow every write path TwoLibrary implements for the
+    /// detected app builds, even though no build is validated in the
+    /// compatibility registry. Writes still need an explicit apply (or
+    /// opt-in auto-sync), the target app closed, a verified backup and a
+    /// journal. On by default in 0.x test builds.
+    #[serde(default = "default_true")]
+    pub experimental_writes: bool,
     /// Backups older than this many days are pruned (pinned ones are kept).
     pub backup_retention_days: u32,
     pub start_at_login: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Config {
+    /// May plans be written at all (explicit consent or testing mode)?
+    pub fn writes_allowed(&self) -> bool {
+        self.writes_consented || self.experimental_writes
+    }
+
     pub fn load(store: &Store) -> Result<Config> {
         Ok(store.get_setting::<Config>("config")?.unwrap_or(Config {
             backup_retention_days: 30,
+            experimental_writes: true,
             ..Default::default()
         }))
     }

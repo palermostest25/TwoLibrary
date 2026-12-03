@@ -8,5 +8,7 @@ TwoLibrary for macOS
 
 Command line: /Applications/TwoLibrary.app/Contents/Resources/bin/twolibrary
 
-Desktop writes are disabled in this release (no app build is validated yet).
+Desktop writes run in testing mode: nothing is written until you press
+"Write changes", and every write is backed up first. Try a copy of your
+library first; turn it off in Settings.
 USB conversion is experimental: test the stick on your player before a gig.

@@ -344,6 +344,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
                     "auto-sync" => c.auto_sync = parse_bool(&value)?,
                     "performance-lock" => c.performance_lock = parse_bool(&value)?,
                     "writes-consented" => c.writes_consented = parse_bool(&value)?,
+                    "experimental-writes" => c.experimental_writes = parse_bool(&value)?,
                     "create-missing-playlists" => c.create_missing_playlists = parse_bool(&value)?,
                     "start-at-login" => c.start_at_login = parse_bool(&value)?,
                     "direction" => {

@@ -14,7 +14,7 @@ network calls.
 | Read rekordbox `master.db` (plain or SQLCipher) | **Working** | You supply the passphrase; TwoLibrary ships no vendor secret. Checked on pyrekordbox's real rekordbox 6.6.2 test database (locally, not redistributed). rekordbox 7 is not verified. |
 | Read djay `MediaLibrary.db` (YapDatabase/TSAF) | **Working on djay 5 record shapes** | All 14 published djay 5 records round-trip byte-exactly. **djay 6 is not verified.** |
 | Track matching, 3-way diff, conflicts, plans, baselines | **Working** | Tested on synthetic libraries up to 50,000 tracks. |
-| Desktop writes (cues, playlist entries, rename, ...) | **Implemented, disabled** | Every write is gated by the compatibility registry, which has **no entries**. See [COMPATIBILITY](docs/COMPATIBILITY.md). |
+| Desktop writes (cues, playlist entries, rename, ...) | **Testing mode (on in 0.x builds)** | No app build is validated yet (the compatibility registry is empty), so writes run as *experimental*: explicit apply only, target app closed, verified backup first. Turn off with `twolibrary config set experimental-writes false`. See [COMPATIBILITY](docs/COMPATIBILITY.md). |
 | Derived `rekordbox.xml` export | **Working** | Written only to a path you choose; never imported automatically. |
 | **USB: OneLibrary → legacy Device Library (in place)** | **Working, experimental** | Verified with an independent parser and on a real rekordbox-written OneLibrary export. **No physical XDJ-RR test yet.** |
 | USB: direct dual-format export from desktop libraries | Not implemented | Planned (Mode B). |

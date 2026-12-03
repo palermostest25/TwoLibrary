@@ -107,7 +107,7 @@ struct OverviewView: View {
             GroupBox("What TwoLibrary does here") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("• Reads both libraries without changing them and matches tracks by file.")
-                    Text("• Writes only capabilities validated for your exact app builds. None are validated in this release, so changes are previewed and shown as pending, not written.")
+                    Text("• Testing build: experimental writes are on (Settings). Nothing is written until you press “Write changes”; every write needs the target app closed and makes a verified backup first.")
                     Text("• Never closes a running app. “Open …” waits for the other app to quit first.")
                     Text("• USB: converts a djay OneLibrary stick so older players can read it (experimental, see USB).")
                 }
@@ -233,6 +233,7 @@ struct SettingsView: View {
                 }
                 Toggle("Create playlists that exist in one app only", isOn: Binding(get: { c.create_missing_playlists }, set: { v in Task { await model.setConfig(["create_missing_playlists": v]) } }))
                 Toggle("Performance Lock (no writes, no USB changes, no scans)", isOn: Binding(get: { c.performance_lock }, set: { v in Task { await model.setConfig(["performance_lock": v]) } }))
+                Toggle("Testing mode: experimental writes to rekordbox and djay (backed up first)", isOn: Binding(get: { c.experimental_writes }, set: { v in Task { await model.setConfig(["experimental_writes": v]) } }))
                 Toggle("Allow writes after a verified backup (unofficial; see documentation)", isOn: Binding(get: { c.writes_consented }, set: { v in Task { await model.setConfig(["writes_consented": v]) } }))
                 Toggle("Start TwoLibrary at login", isOn: Binding(get: { c.start_at_login }, set: { v in Task { await model.setConfig(["start_at_login": v]) } }))
             }

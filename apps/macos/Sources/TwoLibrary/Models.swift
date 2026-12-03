@@ -51,6 +51,7 @@ struct Config: Codable, Equatable {
     var direction: String
     var performance_lock: Bool
     var writes_consented: Bool
+    var experimental_writes: Bool
     var create_missing_playlists: Bool
     var backup_retention_days: Int
     var start_at_login: Bool

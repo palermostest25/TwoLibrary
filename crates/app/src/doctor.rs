@@ -49,6 +49,7 @@ fn probe_lib(
     rb_key: Option<&twolibrary_platform::sqlite::Passphrase>,
     rekordbox: bool,
     reg: &CompatRegistry,
+    experimental: bool,
 ) -> LibraryProbe {
     let meta = std::fs::metadata(path).ok();
     let mut p = LibraryProbe {
@@ -84,7 +85,16 @@ fn probe_lib(
         Ok(s) => {
             p.readable = Some(true);
             p.schema_fingerprint = Some(s.source.schema_fingerprint.clone());
-            p.write_status = Some(reg.explain(&s.source));
+            p.write_status = Some(if !reg.capabilities_for(&s.source).is_empty() {
+                "validated for this build".to_string()
+            } else if experimental {
+                format!(
+                    "EXPERIMENTAL writes enabled (testing mode); {}",
+                    reg.explain(&s.source)
+                )
+            } else {
+                reg.explain(&s.source)
+            });
         }
         Err(e) => {
             p.readable = Some(false);
@@ -111,7 +121,11 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
         }
     }
     let mut notes = vec![
-        "Desktop writes are enabled only for app builds recorded in the compatibility registry; this build's registry has no entries, so both apps are read-only.".to_string(),
+        if config.experimental_writes {
+            "TESTING MODE: experimental desktop writes are ON for unvalidated app builds. Each write needs an explicit apply, the target app closed, and makes a verified backup first. Use a test library or keep the backups. Turn off with `twolibrary config set experimental-writes false`.".to_string()
+        } else {
+            "Desktop writes are enabled only for app builds recorded in the compatibility registry; this build's registry has no entries, so both apps are read-only.".to_string()
+        },
         "Algoriddim does not support third-party writes to the djay Media Library; validated writes would remain unofficial.".to_string(),
     ];
     if rb_key.is_none() {
@@ -148,6 +162,7 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
                         rb_key.as_ref(),
                         true,
                         &reg,
+                        config.experimental_writes,
                     )
                 })
                 .collect(),
@@ -157,7 +172,16 @@ pub fn doctor(paths: &Paths, config: &Config) -> DoctorReport {
             running: probe.is_running(DjApp::Djay).map_err(|e| e.to_string()),
             libraries: dj_paths
                 .iter()
-                .map(|p| probe_lib(p, Some(p) == config.djay_db.as_ref(), None, false, &reg))
+                .map(|p| {
+                    probe_lib(
+                        p,
+                        Some(p) == config.djay_db.as_ref(),
+                        None,
+                        false,
+                        &reg,
+                        config.experimental_writes,
+                    )
+                })
                 .collect(),
         },
         registry_entries: reg.entries.len(),

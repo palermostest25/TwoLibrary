@@ -17,14 +17,20 @@
   with an independent parser, backed up and recoverable. **Experimental: not
   yet tested on a physical XDJ-RR. Try a spare stick before a gig.**
 - **Desktop:** reads rekordbox (`master.db`, plain or encrypted) and djay
-  libraries without changing them; matches tracks; previews cue and playlist
-  differences and conflicts; exports a derived `rekordbox.xml`.
+  libraries; matches tracks; previews cue and playlist differences and
+  conflicts; writes them (testing mode, below); exports a derived
+  `rekordbox.xml`.
 
 ## Not yet
 
-- **Writing into rekordbox or djay is switched off.** It is implemented, but
-  no real app build has been validated yet (see `docs/COMPATIBILITY.md`).
-  Until then, sync shows changes as pending.
+- **Desktop writes are in testing mode.** Cue and playlist writes into
+  rekordbox and djay are switched on so you can test them, but no app build
+  is validated yet. Nothing is written until you press "Write changes" (or
+  run `twolibrary sync apply`, or enable auto-sync). Every write needs the
+  target app closed and first makes a verified backup that
+  `twolibrary recover` can restore. **Test on a copy of your library first.**
+  Turn it off in Settings or with
+  `twolibrary config set experimental-writes false`.
 - You need the SQLCipher passphrases for encrypted databases; TwoLibrary does
   not ship vendor secrets.
 - Direct dual-format USB export from the desktop libraries is not

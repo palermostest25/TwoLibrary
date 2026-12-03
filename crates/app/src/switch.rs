@@ -157,7 +157,7 @@ pub fn switch_to(
                 p.blocked.len()
             ));
         }
-        if p.ops.is_empty() || sess.config.writes_consented {
+        if p.ops.is_empty() || sess.config.writes_allowed() {
             synced = Some(apply(sess, &p.plan_id)?);
         } else {
             notes.push("writes are not enabled; nothing was written".into());
@@ -232,7 +232,7 @@ pub fn run_agent(
         if quit
             && sess.config.auto_sync
             && st.state == SyncState::Pending
-            && sess.config.writes_consented
+            && sess.config.writes_allowed()
         {
             if let Some(pid) = st.last_plan.clone() {
                 match apply(sess, &pid) {

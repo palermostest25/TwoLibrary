@@ -91,6 +91,7 @@ public sealed partial class MainWindow : Window
                 CreateMissing.IsOn = cfg["create_missing_playlists"]?.GetValue<bool>() ?? false;
                 PerfLock.IsOn = cfg["performance_lock"]?.GetValue<bool>() ?? false;
                 Consent.IsOn = cfg["writes_consented"]?.GetValue<bool>() ?? false;
+                Experimental.IsOn = cfg["experimental_writes"]?.GetValue<bool>() ?? false;
                 AtLogin.IsOn = cfg["start_at_login"]?.GetValue<bool>() ?? false;
                 Direction.SelectedItem = cfg["direction"]?.GetValue<string>() ?? "both";
                 _loadingSettings = false;
@@ -215,6 +216,7 @@ public sealed partial class MainWindow : Window
             ["create_missing_playlists"] = CreateMissing.IsOn,
             ["performance_lock"] = PerfLock.IsOn,
             ["writes_consented"] = Consent.IsOn,
+            ["experimental_writes"] = Experimental.IsOn,
             ["start_at_login"] = AtLogin.IsOn,
         });
         StartupRegistration.Apply(AtLogin.IsOn);

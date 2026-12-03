@@ -37,7 +37,7 @@
                             <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20" />
                         </StackPanel>
                         <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="TwoLibrary reads both libraries without changing them and writes only what is validated for your exact app builds. No build is validated in this release, so changes are previewed and shown as pending. It never closes a running app." />
+                                   Text="Testing build: experimental writes are on (Settings). Nothing is written until you click Write; every write needs the target app closed and makes a verified backup first. TwoLibrary never closes a running app." />
                         <TextBlock x:Name="PlanText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontFamily="Consolas" />
                         <Button x:Name="ApplyButton" Content="Write previewed changes" Visibility="Collapsed" Click="Apply_Click" />
                     </StackPanel>
@@ -105,6 +105,7 @@
                         </ComboBox>
                         <ToggleSwitch x:Name="CreateMissing" Header="Create playlists that exist in one app only" Toggled="Setting_Toggled" />
                         <ToggleSwitch x:Name="PerfLock" Header="Performance Lock (no writes, no USB changes, no scans)" Toggled="Setting_Toggled" />
+                        <ToggleSwitch x:Name="Experimental" Header="Testing mode: experimental writes to rekordbox and djay (backed up first)" Toggled="Setting_Toggled" />
                         <ToggleSwitch x:Name="Consent" Header="Allow writes after a verified backup (unofficial)" Toggled="Setting_Toggled" />
                         <ToggleSwitch x:Name="AtLogin" Header="Start TwoLibrary at sign-in" Toggled="Setting_Toggled" />
                         <PasswordBox x:Name="RbKey" Header="rekordbox master.db passphrase (protected with Windows DPAPI)" Width="420" HorizontalAlignment="Left" />
