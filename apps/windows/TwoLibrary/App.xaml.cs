@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using H.NotifyIcon;
-using H.NotifyIcon.Core;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
