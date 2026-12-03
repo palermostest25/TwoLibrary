@@ -1,13 +1,32 @@
 name: release
 
 # Builds the macOS DMG, Windows MSI, CLI zip and SBOM for a version tag,
-# then publishes them as a GitHub (pre-)release with checksums.
+# then publishes them as a GitHub (pre-)release with checksums. Start it by
+# pushing a v* tag, publishing a release on the Releases page, or running this
+# workflow manually (Actions -> release -> Run workflow).
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to create and publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+env:
+  TAG: ${{ github.event.inputs.version || github.event.release.tag_name || github.ref_name }}
 
 permissions:
   contents: write
+
+# A release created on the Releases page fires both a tag push and a release
+# event; run them one after the other so uploads never race.
+concurrency:
+  group: release-${{ github.event.inputs.version || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -30,7 +49,10 @@ jobs:
           ls -la
       - uses: softprops/action-gh-release@v2
         with:
-          name: TwoLibrary ${{ github.ref_name }}
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: TwoLibrary ${{ env.TAG }}
           body_path: docs/RELEASE_NOTES.md
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
+          prerelease: ${{ startsWith(env.TAG, 'v0.') }}
+          make_latest: true
           files: release/*
