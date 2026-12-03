@@ -171,7 +171,7 @@ struct USBConverterView: View {
                     Image(systemName: t.analysis_ok ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(t.analysis_ok ? .green : .red)
                 }.width(60)
             }
-            .frame(height: 320)
+            .frame(height: min(360, CGFloat(p.tracks.count) * 24 + 34))
             Text("“2 of 3” hot cues: the stick’s basic analysis only carries the first ones; older players show those.").font(.caption).foregroundStyle(.secondary)
         }
         Text("Experimental: no physical XDJ-RR test has been recorded yet. Try the stick on the player before relying on it at a gig.")

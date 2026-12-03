@@ -7,34 +7,55 @@ namespace TwoLibrary;
 
 public sealed partial class MainWindow : Window
 {
-    private string? _planId;
-    private string? _usbPlanId;
     private bool _loadingSettings;
     private bool _quitting;
+    private string? _usbVolume;
+    private UsbPlan? _usbPlan;
+    private string? _syncPlanId;
+    private LibraryData? _library;
+    private List<UsbVolume> _volumes = new();
+    private readonly Dictionary<string, FrameworkElement> _panels;
 
-    /// <summary>Close for real (used by Quit).</summary>
+    public MainWindow()
+    {
+        InitializeComponent();
+        _panels = new()
+        {
+            ["home"] = HomePanel, ["usb"] = UsbPanel, ["libraries"] = LibrariesPanel, ["sync"] = SyncPanel,
+            ["conflicts"] = ConflictsPanel, ["backups"] = BackupsPanel, ["settings"] = SettingsPanel,
+        };
+        // Closing the window keeps the agent in the notification area.
+        AppWindow.Closing += (s, e) => { if (!_quitting) { e.Cancel = true; AppWindow.Hide(); } };
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 780));
+        var start = Environment.GetEnvironmentVariable("TWOLIBRARY_START_PANE");
+        _ = InitAsync(start);
+    }
+
+    private async Task InitAsync(string? startPane)
+    {
+        await LoadSettingsAsync();
+        await RefreshVolumesAsync();
+        if (!string.IsNullOrEmpty(startPane)) ShowSection(startPane);
+        // Poll for sticks being plugged in or removed.
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(4);
+        timer.Tick += async (s, e) => await RefreshVolumesAsync(quiet: true);
+        timer.Start();
+    }
+
     public void Shutdown()
     {
         _quitting = true;
         Close();
     }
 
-    public MainWindow()
-    {
-        InitializeComponent();
-        // Closing the window keeps the agent in the notification area.
-        AppWindow.Closing += (s, e) => { if (!_quitting) { e.Cancel = true; AppWindow.Hide(); } };
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1000, 680));
-        _ = LoadAsync();
-    }
-
     public static string Label(string state) => state switch
     {
-        "ready" => "Ready",
-        "pending" => "Pending",
-        "conflict" => "Conflict",
+        "ready" => "In sync",
+        "pending" => "Changes pending",
+        "conflict" => "Needs a decision",
         "locked" => "Performance Lock",
-        _ => "Blocked",
+        _ => "Not ready",
     };
 
     public void ShowStatus(JsonNode s)
@@ -42,9 +63,11 @@ public sealed partial class MainWindow : Window
         var state = s["state"]?.GetValue<string>() ?? "blocked";
         StateLabel.Text = Label(state);
         StateMessage.Text = s["message"]?.GetValue<string>() ?? "";
-        StateIcon.Glyph = state switch { "ready" => "", "pending" => "", "conflict" => "", "locked" => "", _ => "" };
+        StateIcon.Glyph = state switch { "ready" => "", "pending" => "", "conflict" => "", "locked" => "", _ => "" };
         string R(string k) => s[k] is JsonNode n ? (n.GetValue<bool>() ? "open" : "closed") : "unknown";
-        AppsLabel.Text = $"rekordbox: {R("rekordbox_running")}   djay Pro: {R("djay_running")}";
+        AppsLabel.Text = $"rekordbox: {R("rekordbox_running")}   ·   djay Pro: {R("djay_running")}";
+        RbState.Text = $"rekordbox is {R("rekordbox_running")}";
+        DjState.Text = $"djay Pro is {R("djay_running")}";
     }
 
     public void ShowSection(string tag)
@@ -53,179 +76,124 @@ public sealed partial class MainWindow : Window
             if ((string)item.Tag == tag) Nav.SelectedItem = item;
     }
 
-    private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private async void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        var tag = (args.SelectedItem as NavigationViewItem)?.Tag as string ?? "overview";
-        var panels = new Dictionary<string, FrameworkElement>
+        var tag = (args.SelectedItem as NavigationViewItem)?.Tag as string ?? "home";
+        foreach (var (k, p) in _panels) p.Visibility = k == tag ? Visibility.Visible : Visibility.Collapsed;
+        switch (tag)
         {
-            ["overview"] = OverviewPanel, ["libraries"] = LibrariesPanel, ["conflicts"] = ConflictsPanel,
-            ["usb"] = UsbPanel, ["backups"] = BackupsPanel, ["settings"] = SettingsPanel,
-        };
-        foreach (var (k, p) in panels) p.Visibility = k == tag ? Visibility.Visible : Visibility.Collapsed;
-        if (tag is "conflicts" or "backups" or "settings" or "libraries") _ = LoadAsync();
+            case "libraries": if (_library == null) await LoadLibraryAsync(); break;
+            case "sync": if (_syncPlanId == null) await PlanSyncAsync(null); break;
+            case "conflicts": await LoadConflictsAsync(); break;
+            case "backups": await LoadBackupsAsync(); break;
+            case "settings": await LoadSettingsAsync(); break;
+        }
     }
 
-    private async Task<JsonNode?> Run(string cmd, JsonObject? args = null)
+    // ---------------------------------------------------------------- helpers
+
+    private async Task<T?> Run<T>(string label, Func<Task<T?>> work, bool quiet = false)
     {
-        Busy.IsActive = true;
-        try { return await Bridge.CallAsync(cmd, args); }
+        if (!quiet) { Busy.IsActive = true; BusyText.Text = label; }
+        try { return await work(); }
         catch (Exception ex)
         {
-            await new ContentDialog { Title = "Something needs attention", Content = ex.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
-            return null;
+            if (!quiet) await Alert(ex.Message);
+            return default;
         }
-        finally { Busy.IsActive = false; }
+        finally { if (!quiet) { Busy.IsActive = false; BusyText.Text = ""; } }
     }
 
-    private async Task LoadAsync()
+    private async Task Alert(string message)
     {
-        try
+        if (Content.XamlRoot == null) return;
+        await new ContentDialog { Title = "TwoLibrary", Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
+    }
+
+    private async Task<bool> Confirm(string title, string message, string primary)
+    {
+        var r = await new ContentDialog
         {
-            var cfg = await Bridge.CallAsync("config_get");
-            if (cfg != null)
-            {
-                _loadingSettings = true;
-                RekordboxPath.Text = cfg["rekordbox_db"]?.GetValue<string>() ?? "";
-                DjayPath.Text = cfg["djay_db"]?.GetValue<string>() ?? "";
-                AutoSync.IsOn = cfg["auto_sync"]?.GetValue<bool>() ?? false;
-                CreateMissing.IsOn = cfg["create_missing_playlists"]?.GetValue<bool>() ?? false;
-                PerfLock.IsOn = cfg["performance_lock"]?.GetValue<bool>() ?? false;
-                Consent.IsOn = cfg["writes_consented"]?.GetValue<bool>() ?? false;
-                Experimental.IsOn = cfg["experimental_writes"]?.GetValue<bool>() ?? false;
-                AtLogin.IsOn = cfg["start_at_login"]?.GetValue<bool>() ?? false;
-                Direction.SelectedItem = cfg["direction"]?.GetValue<string>() ?? "both";
-                _loadingSettings = false;
-            }
-            var conflicts = await Bridge.CallAsync("conflicts") as JsonArray;
-            ConflictList.ItemsSource = conflicts?.Select(c => $"{c?["conflict"]?["conflict_id"]}  {c?["conflict"]?["description"]}").ToList();
-            var journal = await Bridge.CallAsync("journal", new JsonObject { ["limit"] = 50 }) as JsonArray;
-            JournalList.ItemsSource = journal?.Select(j => $"{j?["at"]}  {j?["kind"]}").ToList();
-        }
-        catch (Exception) { /* status header reports configuration problems */ }
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = primary,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        }.ShowAsync();
+        return r == ContentDialogResult.Primary;
     }
 
-    private async void Sync_Click(object sender, RoutedEventArgs e)
+    private void Info(InfoBar bar, InfoBarSeverity sev, string title, string message)
     {
-        var r = await Run("sync_plan");
-        if (r == null) return;
-        var p = r["plan"]!;
-        _planId = p["plan_id"]!.GetValue<string>();
-        var lines = new List<string> { $"Plan {_planId}: {p["ops"]!.AsArray().Count} changes to write, {p["conflicts"]!.AsArray().Count} conflicts, {p["blocked"]!.AsArray().Count} pending (not validated)" };
-        lines.AddRange(p["conflicts"]!.AsArray().Select(c => "  conflict: " + c?["description"]));
-        lines.AddRange(p["blocked"]!.AsArray().Take(30).Select(b => $"  pending: {b?["summary"]} — {b?["reason"]}"));
-        lines.AddRange(p["notes"]!.AsArray().Take(20).Select(n => "  note: " + n));
-        PlanText.Text = string.Join("\n", lines);
-        ApplyButton.Content = p["ops"]!.AsArray().Count > 0 ? "Write previewed changes" : "Record reconciled state";
-        ApplyButton.Visibility = Visibility.Visible;
+        bar.Severity = sev;
+        bar.Title = title;
+        bar.Message = message;
+        bar.IsOpen = true;
     }
 
-    private async void Apply_Click(object sender, RoutedEventArgs e)
+    // ---------------------------------------------------------------- home / settings
+
+    private async Task LoadSettingsAsync()
     {
-        if (_planId == null) return;
-        var r = await Run("sync_apply", new JsonObject { ["plan_id"] = _planId });
-        if (r != null) PlanText.Text = "Done: " + r.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-        ApplyButton.Visibility = Visibility.Collapsed;
-        _planId = null;
+        var cfg = await Run("Loading settings…", () => Bridge.CallAsync("config_get"), quiet: true);
+        if (cfg == null) return;
+        _loadingSettings = true;
+        RbPath.Text = cfg["rekordbox_db"]?.GetValue<string>() ?? "No rekordbox library found in the usual place.";
+        DjPath.Text = cfg["djay_db"]?.GetValue<string>() ?? "No djay library found in the usual place.";
+        Experimental.IsOn = cfg["experimental_writes"]?.GetValue<bool>() ?? false;
+        AutoSync.IsOn = cfg["auto_sync"]?.GetValue<bool>() ?? false;
+        CreateMissing.IsOn = cfg["create_missing_playlists"]?.GetValue<bool>() ?? false;
+        PerfLock.IsOn = cfg["performance_lock"]?.GetValue<bool>() ?? false;
+        AtLogin.IsOn = cfg["start_at_login"]?.GetValue<bool>() ?? false;
+        var dir = cfg["direction"]?.GetValue<string>() ?? "both";
+        Direction.SelectedItem = Direction.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == dir);
+        _loadingSettings = false;
     }
+
+    private async Task ChooseLibrary(string key, string ext)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        picker.FileTypeFilter.Add(ext);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        if (file == null) return;
+        await Run("Saving…", () => Bridge.CallAsync("config_set", new JsonObject { [key] = file.Path }));
+        _library = null;
+        await LoadSettingsAsync();
+    }
+
+    private async void ChooseRekordbox_Click(object sender, RoutedEventArgs e) => await ChooseLibrary("rekordbox_db", ".db");
+    private async void ChooseDjay_Click(object sender, RoutedEventArgs e) => await ChooseLibrary("djay_db", ".db");
+    private void ShowUsb_Click(object sender, RoutedEventArgs e) => ShowSection("usb");
+    private void GoSync_Click(object sender, RoutedEventArgs e) => ShowSection("sync");
 
     public async void SwitchTo(string side)
     {
-        var r = await Run("switch", new JsonObject { ["to"] = side, ["timeout_secs"] = 900, ["launch"] = true });
-        if (r != null) PlanText.Text = string.Join("\n", r["notes"]!.AsArray().Select(n => n!.GetValue<string>()));
+        await Run("Waiting for the other app to quit…", () => Bridge.CallAsync("switch", new JsonObject { ["to"] = side, ["timeout_secs"] = 900, ["launch"] = true }));
     }
 
     private void OpenRekordbox_Click(object sender, RoutedEventArgs e) => SwitchTo("rekordbox");
     private void OpenDjay_Click(object sender, RoutedEventArgs e) => SwitchTo("djay");
-    private void ShowUsb_Click(object sender, RoutedEventArgs e) => ShowSection("usb");
-
-    private async void SaveRekordbox_Click(object sender, RoutedEventArgs e) => await Run("config_set", new JsonObject { ["rekordbox_db"] = RekordboxPath.Text.Trim() });
-    private async void SaveDjay_Click(object sender, RoutedEventArgs e) => await Run("config_set", new JsonObject { ["djay_db"] = DjayPath.Text.Trim() });
-
-    private async void Doctor_Click(object sender, RoutedEventArgs e)
-    {
-        var r = await Run("doctor");
-        if (r != null) DoctorText.Text = r.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    private async Task ExportXml(string from)
-    {
-        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "rekordbox" };
-        picker.FileTypeChoices.Add("rekordbox XML", new List<string> { ".xml" });
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSaveFileAsync();
-        if (file != null) await Run("xml_export", new JsonObject { ["from"] = from, ["out"] = file.Path });
-    }
-
-    private async void XmlRb_Click(object sender, RoutedEventArgs e) => await ExportXml("rekordbox");
-    private async void XmlDj_Click(object sender, RoutedEventArgs e) => await ExportXml("djay");
-
-    private async Task Resolve(string keep)
-    {
-        if (ConflictList.SelectedItem is not string s) return;
-        var id = s.Split(' ', 2)[0];
-        await Run("resolve_conflict", new JsonObject { ["conflict_id"] = id, ["keep"] = keep });
-        await LoadAsync();
-    }
-
-    private async void KeepRb_Click(object sender, RoutedEventArgs e) => await Resolve("rekordbox");
-    private async void KeepDj_Click(object sender, RoutedEventArgs e) => await Resolve("djay");
-
-    private static string Pretty(JsonNode? n) => n?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "";
-
-    private async void UsbInspect_Click(object sender, RoutedEventArgs e) => UsbText.Text = Pretty(await Run("usb_inspect", new JsonObject { ["volume"] = UsbVolume.Text.Trim() }));
-
-    private async void UsbPlan_Click(object sender, RoutedEventArgs e)
-    {
-        var opts = new JsonObject
-        {
-            ["convert"] = new JsonObject { ["include_without_analysis"] = UsbNoAnalysis.IsChecked == true },
-            ["existing"] = (UsbExisting.SelectedItem as string) ?? "ask",
-            ["profile"] = "xdj-rr",
-        };
-        var p = await Run("usb_plan", new JsonObject { ["volume"] = UsbVolume.Text.Trim(), ["options"] = opts });
-        if (p == null) return;
-        _usbPlanId = p["plan_id"]!.GetValue<string>();
-        UsbConvert.IsEnabled = p["action"]!.GetValue<string>() == "write";
-        var lines = new List<string>
-        {
-            $"Dry run {_usbPlanId}: {p["action"]}",
-            $"{p["tracks"]!.AsArray().Count} tracks, {p["skipped"]!.AsArray().Count} skipped, {p["playlists"]!.AsArray().Count} playlists; write {p["bytes_to_write"]} bytes, copy {p["bytes_to_copy"]} bytes",
-        };
-        lines.AddRange(p["skipped"]!.AsArray().Select(s => $"  skipped {s?["title"]}: {s?["reason"]}"));
-        lines.AddRange(p["warnings"]!.AsArray().Select(w => "  warning: " + w));
-        UsbText.Text = string.Join("\n", lines);
-    }
-
-    private async void UsbApply_Click(object sender, RoutedEventArgs e)
-    {
-        if (_usbPlanId == null) return;
-        var r = await Run("usb_apply", new JsonObject { ["plan_id"] = _usbPlanId });
-        if (r != null) UsbText.Text = "Converted and verified with an independent parser.\nTest the stick on the player before relying on it.\n\n" + Pretty(r);
-        UsbConvert.IsEnabled = false;
-    }
-
-    private async void UsbVerify_Click(object sender, RoutedEventArgs e) => UsbText.Text = Pretty(await Run("usb_verify", new JsonObject { ["volume"] = UsbVolume.Text.Trim() }));
-    private async void UsbEject_Click(object sender, RoutedEventArgs e) => UsbText.Text = Pretty(await Run("usb_eject", new JsonObject { ["volume"] = UsbVolume.Text.Trim() }));
 
     private async void Setting_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loadingSettings) return;
-        await Run("config_set", new JsonObject
+        await Run("Saving…", () => Bridge.CallAsync("config_set", new JsonObject
         {
+            ["experimental_writes"] = Experimental.IsOn,
             ["auto_sync"] = AutoSync.IsOn,
             ["create_missing_playlists"] = CreateMissing.IsOn,
             ["performance_lock"] = PerfLock.IsOn,
-            ["writes_consented"] = Consent.IsOn,
-            ["experimental_writes"] = Experimental.IsOn,
             ["start_at_login"] = AtLogin.IsOn,
-        });
+        }));
         StartupRegistration.Apply(AtLogin.IsOn);
     }
 
     private async void Direction_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loadingSettings || Direction.SelectedItem is not string d) return;
-        await Run("config_set", new JsonObject { ["direction"] = d });
+        if (_loadingSettings || Direction.SelectedItem is not ComboBoxItem item) return;
+        await Run("Saving…", () => Bridge.CallAsync("config_set", new JsonObject { ["direction"] = (string)item.Tag }));
     }
 
     private void SaveKeys_Click(object sender, RoutedEventArgs e)
@@ -236,6 +204,298 @@ public sealed partial class MainWindow : Window
     }
 
     private void ForgetKeys_Click(object sender, RoutedEventArgs e) => Secrets.Forget();
+
+    // ---------------------------------------------------------------- USB
+
+    private async Task RefreshVolumesAsync(bool quiet = false)
+    {
+        var vols = await Run("Looking for USB sticks…", () => Bridge.CallAsync<List<UsbVolume>>("usb_volumes"), quiet);
+        if (vols == null) return;
+        var changed = vols.Count != _volumes.Count || vols.Zip(_volumes).Any(p => p.First.Path != p.Second.Path || p.First.Converted != p.Second.Converted || p.First.HasLegacy != p.Second.HasLegacy);
+        if (!changed && quiet) return;
+        _volumes = vols;
+        VolumeList.ItemsSource = vols;
+        HomeSticks.ItemsSource = vols.Where(v => v.HasPioneer).ToList();
+        HomeNoSticks.Visibility = vols.Any(v => v.HasPioneer) ? Visibility.Collapsed : Visibility.Visible;
+        if (_usbVolume != null && vols.FirstOrDefault(v => v.Path == _usbVolume) is UsbVolume cur)
+        {
+            VolumeList.SelectedItem = cur;
+        }
+        else if (vols.FirstOrDefault(v => v.HasOnelibrary) is UsbVolume first)
+        {
+            VolumeList.SelectedItem = first;
+        }
+        else
+        {
+            _usbVolume = null;
+            UsbDetail.Visibility = Visibility.Collapsed;
+            UsbEmpty.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async void RefreshVolumes_Click(object sender, RoutedEventArgs e) => await RefreshVolumesAsync();
+
+    private async void VolumeList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (VolumeList.SelectedItem is not UsbVolume v) return;
+        var same = v.Path == _usbVolume;
+        _usbVolume = v.Path;
+        UsbEmpty.Visibility = Visibility.Collapsed;
+        UsbDetail.Visibility = Visibility.Visible;
+        UsbTitle.Text = v.Title;
+        UsbSubtitle.Text = $"{v.StateText} · {v.Details} · preset: XDJ-RR";
+        UsbFatWarning.IsOpen = !v.IsFat32;
+        UsbRecoverButton.Visibility = v.PendingRecovery ? Visibility.Visible : Visibility.Collapsed;
+        UsbVerifyButton.IsEnabled = v.HasLegacy;
+        if (!same) UsbInfo.IsOpen = false;
+        if (v.HasOnelibrary || v.HasLegacy) await DryRunAsync();
+        else ShowPlan(null, "This drive has no djay or rekordbox library.");
+    }
+
+    private JsonObject UsbOptions() => new()
+    {
+        ["convert"] = new JsonObject { ["include_without_analysis"] = UsbNoAnalysis.IsChecked == true },
+        ["existing"] = (UsbExisting.SelectedItem as ComboBoxItem)?.Tag as string ?? "ask",
+        ["profile"] = "xdj-rr",
+    };
+
+    private async Task DryRunAsync()
+    {
+        if (_usbVolume == null) return;
+        Busy.IsActive = true; BusyText.Text = "Reading the stick…";
+        try
+        {
+            var plan = await Bridge.CallAsync<UsbPlan>("usb_plan", new JsonObject { ["volume"] = _usbVolume, ["options"] = UsbOptions() });
+            ShowPlan(plan, null);
+        }
+        catch (Exception ex) { ShowPlan(null, ex.Message); }
+        finally { Busy.IsActive = false; BusyText.Text = ""; }
+    }
+
+    private void ShowPlan(UsbPlan? p, string? error)
+    {
+        _usbPlan = p;
+        if (p == null)
+        {
+            UsbHeadline.Text = error != null ? "Can't read this stick" : "";
+            UsbSummary.Text = error ?? "";
+            UsbConvertButton.IsEnabled = false;
+            UsbTracks.ItemsSource = null;
+            UsbPlaylists.ItemsSource = null;
+            UsbSkipped.ItemsSource = null;
+            UsbWarnings.ItemsSource = null;
+            UsbDecision.Visibility = Visibility.Collapsed;
+            return;
+        }
+        UsbHeadline.Text = p.Headline;
+        UsbSummary.Text = p.Summary + (p.HistoryPlaysCarried > 0 ? $" · {p.HistoryPlaysCarried} recorded plays kept" : "");
+        UsbConvertButton.IsEnabled = p.Action == "write";
+        UsbConvertButton.Content = p.Action == "up_to_date" ? "Up to date" : "Convert";
+        var decision = p.Existing.Kind is "foreign" or "ours_modified";
+        UsbDecision.Visibility = decision ? Visibility.Visible : Visibility.Collapsed;
+        UsbDecisionText.Text = p.Existing.Kind == "ours_modified"
+            ? "The Device Library changed since TwoLibrary wrote it (a player may have added history, or rekordbox exported to it)."
+            : $"This stick already has a Device Library with {p.Existing.Playlists?.ToString() ?? "?"} playlists and {p.Existing.Tracks?.ToString() ?? "?"} tracks written by something else.";
+        UsbSkippedHeader.Visibility = p.Skipped.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UsbSkipped.ItemsSource = p.Skipped;
+        UsbWarnings.ItemsSource = p.Warnings;
+        UsbPlaylists.ItemsSource = p.Playlists;
+        UsbTracks.ItemsSource = p.Tracks;
+    }
+
+    private async void UsbOption_Changed(object sender, RoutedEventArgs e) => await DryRunAsync();
+
+    private async void UsbConvert_Click(object sender, RoutedEventArgs e)
+    {
+        if (_usbPlan is not UsbPlan p || p.Action != "write") return;
+        if (!await Confirm("Convert this stick for older players?",
+                "TwoLibrary adds a Device Library (export.pdb) next to the OneLibrary database. Your music, analysis files and the OneLibrary database are not changed, and anything it replaces is backed up on the stick first.",
+                "Convert")) return;
+        var r = await Run("Converting and verifying…", () => Bridge.CallAsync<UsbApplyReport>("usb_apply", new JsonObject { ["plan_id"] = p.PlanId }));
+        if (r != null)
+        {
+            Info(UsbInfo, InfoBarSeverity.Success, "Converted",
+                $"Wrote {string.Join(" and ", r.Wrote)}. An independent reader checked {r.VerifiedTracks} tracks and {r.VerifiedPlaylists} playlists on the stick." + (r.BackupDir != null ? $" Previous files saved in {r.BackupDir}." : ""));
+            await RefreshVolumesAsync();
+            await DryRunAsync();
+        }
+    }
+
+    private async void UsbVerify_Click(object sender, RoutedEventArgs e)
+    {
+        if (_usbVolume == null) return;
+        var r = await Run("Verifying…", () => Bridge.CallAsync("usb_verify", new JsonObject { ["volume"] = _usbVolume }));
+        if (r == null) return;
+        var ok = r["ok"]?.GetValue<bool>() == true;
+        var rep = r["report"]!;
+        var lines = new List<string> { $"Device Library: {rep["legacy_tracks"]} tracks, {rep["legacy_playlists"]} playlists." };
+        lines.AddRange(rep["errors"]!.AsArray().Select(x => "Problem: " + x));
+        lines.AddRange(rep["notes"]!.AsArray().Select(x => x!.ToString()));
+        Info(UsbInfo, ok ? InfoBarSeverity.Success : InfoBarSeverity.Error, ok ? "Verification passed" : "Verification found problems", string.Join(" ", lines));
+    }
+
+    private async void UsbRecover_Click(object sender, RoutedEventArgs e)
+    {
+        if (_usbVolume == null) return;
+        var r = await Run("Recovering…", () => Bridge.CallAsync("usb_recover", new JsonObject { ["volume"] = _usbVolume }));
+        if (r != null) Info(UsbInfo, InfoBarSeverity.Informational, "Recovery", r["outcome"]?.ToString() ?? r.ToJsonString());
+        await RefreshVolumesAsync();
+    }
+
+    private async void UsbEject_Click(object sender, RoutedEventArgs e)
+    {
+        if (_usbVolume == null) return;
+        if (await Run("Ejecting…", () => Bridge.CallAsync("usb_eject", new JsonObject { ["volume"] = _usbVolume })) != null)
+        {
+            Info(UsbInfo, InfoBarSeverity.Success, "Ejected", "You can remove the stick now.");
+            _usbVolume = null;
+            await RefreshVolumesAsync();
+        }
+    }
+
+    // ---------------------------------------------------------------- libraries
+
+    private string LibSideValue => (LibSide.SelectedItem as string) ?? "rekordbox";
+
+    private async Task LoadLibraryAsync()
+    {
+        var side = LibSideValue;
+        try
+        {
+            Busy.IsActive = true; BusyText.Text = $"Reading {side}…";
+            _library = await Bridge.CallAsync<LibraryData>("library_browse", new JsonObject { ["side"] = side });
+            LibHeader.Text = $"{_library!.App} {_library.AppVersion} — {_library.Tracks.Count} tracks · {_library.Tracks.Count(t => t.Matched)} in both apps · {_library.Playlists.Count} playlists";
+            LibStatus.Text = _library.DbPath + "\n" + _library.WriteStatus;
+        }
+        catch (Exception ex)
+        {
+            _library = null;
+            LibHeader.Text = "Can't read this library";
+            LibStatus.Text = ex.Message;
+        }
+        finally { Busy.IsActive = false; BusyText.Text = ""; }
+        ApplyLibraryFilter();
+    }
+
+    private void ApplyLibraryFilter()
+    {
+        var q = (LibSearch.Text ?? "").Trim().ToLowerInvariant();
+        var playlists = (LibMode.SelectedItem as string) == "Playlists";
+        LibTracks.Visibility = playlists ? Visibility.Collapsed : Visibility.Visible;
+        LibPlaylists.Visibility = playlists ? Visibility.Visible : Visibility.Collapsed;
+        if (_library == null) { LibTracks.ItemsSource = null; LibPlaylists.ItemsSource = null; return; }
+        LibTracks.ItemsSource = _library.Tracks.Where(t => q.Length == 0 || t.Title.ToLowerInvariant().Contains(q) || t.Artist.ToLowerInvariant().Contains(q) || t.Album.ToLowerInvariant().Contains(q)).ToList();
+        LibPlaylists.ItemsSource = _library.Playlists.Where(p => q.Length == 0 || p.Path.ToLowerInvariant().Contains(q)).ToList();
+    }
+
+    private async void LibSide_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, LibSide)) await LoadLibraryAsync(); else ApplyLibraryFilter();
+    }
+
+    private void LibSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => ApplyLibraryFilter();
+    private async void LibReload_Click(object sender, RoutedEventArgs e) => await LoadLibraryAsync();
+
+    private async void LibPlaylists_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (LibPlaylists.SelectedItem is not PlaylistRow p || p.Kind == "folder") return;
+        var body = p.Entries.Count == 0 ? "(empty)" : string.Join("\n", p.Entries.Select((t, i) => $"{i + 1}. {t}"));
+        if (p.ReadOnlyReason != null) body = $"Read-only: {p.ReadOnlyReason}\n\n" + body;
+        await new ContentDialog { Title = p.Path, Content = new ScrollViewer { Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap }, MaxHeight = 480 }, CloseButtonText = "Close", XamlRoot = Content.XamlRoot }.ShowAsync();
+    }
+
+    private async void LibXml_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "rekordbox" };
+        picker.FileTypeChoices.Add("rekordbox XML", new List<string> { ".xml" });
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file != null) await Run("Exporting…", () => Bridge.CallAsync("xml_export", new JsonObject { ["from"] = LibSideValue, ["out"] = file.Path }));
+    }
+
+    // ---------------------------------------------------------------- sync
+
+    private async Task PlanSyncAsync(string? initial)
+    {
+        var args = new JsonObject();
+        if (initial != null) { args["initial_cues"] = initial; args["initial_playlists"] = initial; }
+        var r = await Run("Comparing rekordbox and djay…", () => Bridge.CallAsync("sync_plan", args));
+        if (r == null) { SyncHeadline.Text = "Couldn't compare the libraries — check Home and Settings."; return; }
+        var plan = r["plan"]!;
+        _syncPlanId = plan["plan_id"]!.GetValue<string>();
+        var items = new List<LineItem>();
+        foreach (var o in r["ops_view"]!.AsArray())
+            items.Add(new LineItem { Title = $"→ {o!["target"]}: {o["summary"]}", Detail = o["reason"]?.GetValue<string>() ?? "" });
+        foreach (var c in plan["conflicts"]!.AsArray())
+            items.Add(new LineItem { Title = "Conflict: " + c!["description"], Detail = "Resolve it on the Conflicts page" });
+        foreach (var b in plan["blocked"]!.AsArray().Concat(plan["held"]!.AsArray()))
+            items.Add(new LineItem { Title = $"Waiting ({b!["target"]}): {b["summary"]}", Detail = b["reason"]?.GetValue<string>() ?? "" });
+        var ops = r["ops_view"]!.AsArray().Count;
+        SyncOps.ItemsSource = items;
+        SyncHeadline.Text = ops == 0 && items.Count == 0 ? "Everything is in step." : $"{ops} changes ready to write";
+        ApplyButton.Content = ops == 0 ? "Save this as in sync" : $"Write {ops} changes";
+        ApplyButton.Visibility = Visibility.Visible;
+        SyncInitial.Visibility = plan["conflicts"]!.AsArray().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void Sync_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync(null);
+    private async void InitialRb_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync("rekordbox");
+    private async void InitialDj_Click(object sender, RoutedEventArgs e) => await PlanSyncAsync("djay");
+
+    private async void Apply_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncPlanId == null) return;
+        var r = await Run("Writing changes (with backup)…", () => Bridge.CallAsync("sync_apply", new JsonObject { ["plan_id"] = _syncPlanId }));
+        if (r == null) return;
+        var applied = r["applied"]!.AsArray().Count;
+        var failed = r["failed"]!.AsArray();
+        var sides = string.Join(" and ", r["sides_written"]!.AsArray().Select(s => s!.ToString()));
+        Info(SyncInfo, failed.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning, failed.Count == 0 ? "Done" : "Some changes were not written",
+            $"{applied} changes written{(sides.Length > 0 ? " to " + sides : "")}. " + string.Join(" ", failed.Select(f => f!.ToJsonString())));
+        ApplyButton.Visibility = Visibility.Collapsed;
+        _syncPlanId = null;
+        _library = null;
+    }
+
+    // ---------------------------------------------------------------- conflicts
+
+    private async Task LoadConflictsAsync()
+    {
+        var c = await Run("Loading conflicts…", () => Bridge.CallAsync("conflicts"));
+        ConflictList.ItemsSource = c?.AsArray().Select(x => new LineItem { Id = x!["conflict"]!["conflict_id"]!.GetValue<string>(), Title = x["conflict"]!["description"]!.GetValue<string>() }).ToList();
+    }
+
+    private async Task Resolve(string keep)
+    {
+        if (ConflictList.SelectedItem is not LineItem item) { await Alert("Select a conflict first."); return; }
+        await Run("Resolving…", () => Bridge.CallAsync("resolve_conflict", new JsonObject { ["conflict_id"] = item.Id, ["keep"] = keep }));
+        await LoadConflictsAsync();
+    }
+
+    private async void KeepRb_Click(object sender, RoutedEventArgs e) => await Resolve("rekordbox");
+    private async void KeepDj_Click(object sender, RoutedEventArgs e) => await Resolve("djay");
+
+    // ---------------------------------------------------------------- backups
+
+    private async Task LoadBackupsAsync()
+    {
+        BackupList.ItemsSource = await Run("Loading backups…", () => Bridge.CallAsync<List<BackupEntry>>("backups"));
+    }
+
+    private void BackupShow_Click(object sender, RoutedEventArgs e)
+    {
+        if (BackupList.SelectedItem is BackupEntry b) System.Diagnostics.Process.Start("explorer.exe", $"\"{b.Dir}\"");
+    }
+
+    private async void BackupRestore_Click(object sender, RoutedEventArgs e)
+    {
+        if (BackupList.SelectedItem is not BackupEntry b) { await Alert("Select a backup first."); return; }
+        var app = b.Side == "djay" ? "djay Pro" : "rekordbox";
+        if (!await Confirm("Restore this backup?", $"The {app} library goes back to how it was at {b.Text.Split('·')[0].Trim()}. Quit {app} first. Your current files are saved before restoring.", "Restore")) return;
+        if (await Run("Restoring…", () => Bridge.CallAsync("backup_restore", new JsonObject { ["side"] = b.Side, ["dir"] = b.Dir })) != null)
+            await Alert("Restored.");
+        await LoadBackupsAsync();
+    }
 }
 
 /// <summary>Opt-in start at sign-in via the per-user Run key (no admin rights).</summary>

@@ -51,6 +51,8 @@ public static class Bridge
 
     public static Task<JsonNode?> CallAsync(string cmd, JsonObject? args = null) => Task.Run(() => Call(cmd, args));
 
+    public static Task<T?> CallAsync<T>(string cmd, JsonObject? args = null) => Task.Run(() => Call(cmd, args).As<T>());
+
     private static StatusCallback? _keepAlive;
     private static IntPtr _agent;
 

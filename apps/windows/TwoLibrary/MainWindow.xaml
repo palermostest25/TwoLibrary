@@ -4,120 +4,358 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="TwoLibrary">
-    <Grid>
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <!-- Status header: state, apps, last verified sync -->
-        <StackPanel Orientation="Horizontal" Spacing="16" Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-            <FontIcon x:Name="StateIcon" Glyph="&#xE895;" FontSize="18" AutomationProperties.Name="Sync state" />
-            <TextBlock x:Name="StateLabel" Text="Starting…" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-            <TextBlock x:Name="StateMessage" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="460" />
-            <TextBlock x:Name="AppsLabel" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-        </StackPanel>
-        <NavigationView x:Name="Nav" Grid.Row="1" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left" SelectionChanged="Nav_SelectionChanged">
+
+        <!-- Status bar -->
+        <Grid Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <FontIcon x:Name="StateIcon" Glyph="&#xE895;" FontSize="22" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock x:Name="StateLabel" Text="Starting…" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <TextBlock x:Name="StateMessage" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <TextBlock x:Name="AppsLabel" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <ProgressRing x:Name="Busy" IsActive="False" Width="18" Height="18" />
+                <TextBlock x:Name="BusyText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <NavigationView x:Name="Nav" Grid.Row="1" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left" OpenPaneLength="200" SelectionChanged="Nav_SelectionChanged">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Overview" Tag="overview" Icon="Home" IsSelected="True" />
+                <NavigationViewItem Content="Home" Tag="home" Icon="Home" IsSelected="True" />
+                <NavigationViewItem Content="USB Converter" Tag="usb" Icon="MapDrive" />
                 <NavigationViewItem Content="Libraries" Tag="libraries" Icon="Library" />
+                <NavigationViewItem Content="Sync" Tag="sync" Icon="Sync" />
                 <NavigationViewItem Content="Conflicts" Tag="conflicts" Icon="Important" />
-                <NavigationViewItem Content="USB" Tag="usb" Icon="MapDrive" />
                 <NavigationViewItem Content="Backups" Tag="backups" Icon="Clock" />
                 <NavigationViewItem Content="Settings" Tag="settings" Icon="Setting" />
             </NavigationView.MenuItems>
-            <ScrollViewer Padding="20">
-                <Grid>
-                    <!-- Overview -->
-                    <StackPanel x:Name="OverviewPanel" Spacing="12">
+
+            <Grid>
+                <!-- HOME -->
+                <ScrollViewer x:Name="HomePanel" Padding="24">
+                    <StackPanel Spacing="16" MaxWidth="1000" HorizontalAlignment="Left">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Style="{StaticResource CardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="rekordbox" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    <TextBlock x:Name="RbPath" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontFamily="Consolas" FontSize="12" />
+                                    <TextBlock x:Name="RbState" />
+                                    <Button Content="Choose library…" Click="ChooseRekordbox_Click" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource CardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="djay Pro" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    <TextBlock x:Name="DjPath" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontFamily="Consolas" FontSize="12" />
+                                    <TextBlock x:Name="DjState" />
+                                    <Button Content="Choose library…" Click="ChooseDjay_Click" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="USB sticks" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="HomeNoSticks" Text="Plug in a USB stick exported from djay Pro (OneLibrary). It appears here automatically." Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <ItemsControl x:Name="HomeSticks">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Padding="0,4" ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="{Binding Glyph}" />
+                                                <StackPanel Grid.Column="1">
+                                                    <TextBlock Text="{Binding Title}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="{Binding StateText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Button Content="Open USB Converter" Click="ShowUsb_Click" Style="{ThemeResource AccentButtonStyle}" />
+                            </StackPanel>
+                        </Border>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="SyncButton" Content="Sync now…" Click="Sync_Click" Style="{ThemeResource AccentButtonStyle}" />
+                            <Button Content="Preview sync" Click="GoSync_Click" />
                             <Button Content="Open rekordbox" Click="OpenRekordbox_Click" />
                             <Button Content="Open djay Pro" Click="OpenDjay_Click" />
-                            <Button Content="Export USB…" Click="ShowUsb_Click" />
-                            <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20" />
-                        </StackPanel>
-                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="Testing build: experimental writes are on (Settings). Nothing is written until you click Write; every write needs the target app closed and makes a verified backup first. TwoLibrary never closes a running app." />
-                        <TextBlock x:Name="PlanText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontFamily="Consolas" />
-                        <Button x:Name="ApplyButton" Content="Write previewed changes" Visibility="Collapsed" Click="Apply_Click" />
-                    </StackPanel>
-                    <!-- Libraries -->
-                    <StackPanel x:Name="LibrariesPanel" Spacing="12" Visibility="Collapsed">
-                        <TextBlock Text="rekordbox master.db" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBox x:Name="RekordboxPath" Width="520" PlaceholderText="%APPDATA%\Pioneer\rekordbox\master.db" />
-                            <Button Content="Save" Click="SaveRekordbox_Click" />
-                        </StackPanel>
-                        <TextBlock Text="djay MediaLibrary.db" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBox x:Name="DjayPath" Width="520" PlaceholderText="%USERPROFILE%\Music\djay\djay Media Library\MediaLibrary.db" />
-                            <Button Content="Save" Click="SaveDjay_Click" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Run diagnostics" Click="Doctor_Click" />
-                            <Button Content="Export rekordbox.xml (from rekordbox)" Click="XmlRb_Click" />
-                            <Button Content="(from djay)" Click="XmlDj_Click" />
-                        </StackPanel>
-                        <TextBox x:Name="DoctorText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" MinHeight="240" />
-                    </StackPanel>
-                    <!-- Conflicts -->
-                    <StackPanel x:Name="ConflictsPanel" Spacing="8" Visibility="Collapsed">
-                        <ListView x:Name="ConflictList" SelectionMode="Single" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Keep rekordbox" Click="KeepRb_Click" />
-                            <Button Content="Keep djay" Click="KeepDj_Click" />
                         </StackPanel>
                     </StackPanel>
-                    <!-- USB -->
-                    <StackPanel x:Name="UsbPanel" Spacing="10" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBox x:Name="UsbVolume" Width="220" PlaceholderText="E:\" Header="USB stick" />
-                            <ComboBox x:Name="UsbExisting" Header="Existing legacy library" SelectedIndex="0" Width="200">
-                                <x:String>ask</x:String>
-                                <x:String>keep</x:String>
-                                <x:String>replace</x:String>
-                                <x:String>merge</x:String>
-                            </ComboBox>
-                            <CheckBox x:Name="UsbNoAnalysis" Content="Include tracks without analysis" VerticalAlignment="Bottom" />
+                </ScrollViewer>
+
+                <!-- USB -->
+                <Grid x:Name="UsbPanel" Visibility="Collapsed" Padding="16" ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBlock Text="USB sticks" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <Button HorizontalAlignment="Right" Click="RefreshVolumes_Click" ToolTipService.ToolTip="Look for sticks again">
+                                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                            </Button>
+                        </Grid>
+                        <ListView x:Name="VolumeList" Grid.Row="1" SelectionMode="Single" SelectionChanged="VolumeList_SelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Padding="0,6">
+                                        <TextBlock Text="{Binding Title}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock Text="{Binding StateText}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{Binding Details}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+                    <ScrollViewer Grid.Column="1">
+                        <StackPanel x:Name="UsbDetail" Spacing="12" Visibility="Collapsed">
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock x:Name="UsbTitle" Style="{ThemeResource TitleTextBlockStyle}" />
+                                    <TextBlock x:Name="UsbSubtitle" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                    <Button x:Name="UsbVerifyButton" Content="Verify" Click="UsbVerify_Click" />
+                                    <Button Content="Eject" Click="UsbEject_Click" />
+                                    <Button x:Name="UsbConvertButton" Content="Convert" MinWidth="110" Style="{ThemeResource AccentButtonStyle}" Click="UsbConvert_Click" IsEnabled="False" />
+                                </StackPanel>
+                            </Grid>
+                            <InfoBar x:Name="UsbInfo" IsOpen="False" IsClosable="True" />
+                            <InfoBar x:Name="UsbFatWarning" IsOpen="False" IsClosable="False" Severity="Warning" Title="Not FAT32"
+                                     Message="Older players like the XDJ-RR need a FAT32 stick. TwoLibrary never formats disks; format an empty stick as FAT32 in Windows if needed." />
+                            <Button x:Name="UsbRecoverButton" Content="Recover interrupted conversion" Visibility="Collapsed" Click="UsbRecover_Click" />
+                            <Border Style="{StaticResource CardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="UsbHeadline" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    <TextBlock x:Name="UsbSummary" TextWrapping="Wrap" />
+                                    <StackPanel x:Name="UsbDecision" Spacing="6" Visibility="Collapsed">
+                                        <TextBlock x:Name="UsbDecisionText" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="UsbExisting" Header="What should happen to the existing Device Library?" SelectedIndex="0" Width="380" SelectionChanged="UsbOption_Changed">
+                                            <ComboBoxItem Content="Choose…" Tag="ask" />
+                                            <ComboBoxItem Content="Keep it, don't convert" Tag="keep" />
+                                            <ComboBoxItem Content="Replace it (backup kept)" Tag="replace" />
+                                            <ComboBoxItem Content="Merge: keep its extra playlists (backup kept)" Tag="merge" />
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <CheckBox x:Name="UsbNoAnalysis" Content="Include tracks without analysis (no waveform or cues on older players)" Checked="UsbOption_Changed" Unchecked="UsbOption_Changed" />
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="Not included" Style="{ThemeResource BodyStrongTextBlockStyle}" x:Name="UsbSkippedHeader" Visibility="Collapsed" />
+                            <ItemsControl x:Name="UsbSkipped">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCautionBrush}" /></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <ItemsControl x:Name="UsbWarnings">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="Playlists" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ItemsControl x:Name="UsbPlaylists">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding Text}" /></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="Tracks" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <Grid Padding="12,0" ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="3*" /><ColumnDefinition Width="2*" /><ColumnDefinition Width="60" /><ColumnDefinition Width="55" /><ColumnDefinition Width="70" /><ColumnDefinition Width="60" /><ColumnDefinition Width="80" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Title" FontWeight="SemiBold" /><TextBlock Grid.Column="1" Text="Artist" FontWeight="SemiBold" /><TextBlock Grid.Column="2" Text="BPM" FontWeight="SemiBold" /><TextBlock Grid.Column="3" Text="Length" FontWeight="SemiBold" /><TextBlock Grid.Column="4" Text="Hot cues" FontWeight="SemiBold" /><TextBlock Grid.Column="5" Text="Memory" FontWeight="SemiBold" /><TextBlock Grid.Column="6" Text="Analysis" FontWeight="SemiBold" />
+                            </Grid>
+                            <ListView x:Name="UsbTracks" SelectionMode="None" MaxHeight="420">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="3*" /><ColumnDefinition Width="2*" /><ColumnDefinition Width="60" /><ColumnDefinition Width="55" /><ColumnDefinition Width="70" /><ColumnDefinition Width="60" /><ColumnDefinition Width="80" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Artist}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Bpm}" />
+                                            <TextBlock Grid.Column="3" Text="{Binding Length}" />
+                                            <TextBlock Grid.Column="4" Text="{Binding HotCues}" />
+                                            <TextBlock Grid.Column="5" Text="{Binding MemoryCues}" />
+                                            <TextBlock Grid.Column="6" Text="{Binding Analysis}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Experimental: no physical XDJ-RR test has been recorded yet. Try the stick on the player before relying on it at a gig." />
                         </StackPanel>
-                        <TextBlock Text="Hardware preset: XDJ-RR (legacy Device Library). Experimental: no physical XDJ-RR test is recorded; test the stick on the player before a gig." TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Inspect" Click="UsbInspect_Click" />
-                            <Button Content="Dry run" Click="UsbPlan_Click" />
-                            <Button x:Name="UsbConvert" Content="Convert" IsEnabled="False" Click="UsbApply_Click" />
-                            <Button Content="Verify" Click="UsbVerify_Click" />
-                            <Button Content="Eject" Click="UsbEject_Click" />
-                        </StackPanel>
-                        <TextBox x:Name="UsbText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" MinHeight="260" />
-                    </StackPanel>
-                    <!-- Backups / journal -->
-                    <StackPanel x:Name="BackupsPanel" Spacing="8" Visibility="Collapsed">
-                        <TextBlock TextWrapping="Wrap" Text="Every write is preceded by a verified, byte-exact backup. Restoring needs the app closed and explicit confirmation (twolibrary recover --restore --yes)." />
-                        <ListView x:Name="JournalList" />
-                    </StackPanel>
-                    <!-- Settings -->
-                    <StackPanel x:Name="SettingsPanel" Spacing="10" Visibility="Collapsed">
-                        <ToggleSwitch x:Name="AutoSync" Header="Sync automatically when an app quits (validated changes only)" Toggled="Setting_Toggled" />
-                        <ComboBox x:Name="Direction" Header="Direction" SelectionChanged="Direction_Changed" Width="240">
-                            <x:String>both</x:String>
-                            <x:String>rekordbox_to_djay</x:String>
-                            <x:String>djay_to_rekordbox</x:String>
-                        </ComboBox>
-                        <ToggleSwitch x:Name="CreateMissing" Header="Create playlists that exist in one app only" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="PerfLock" Header="Performance Lock (no writes, no USB changes, no scans)" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="Experimental" Header="Testing mode: experimental writes to rekordbox and djay (backed up first)" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="Consent" Header="Allow writes after a verified backup (unofficial)" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="AtLogin" Header="Start TwoLibrary at sign-in" Toggled="Setting_Toggled" />
-                        <PasswordBox x:Name="RbKey" Header="rekordbox master.db passphrase (protected with Windows DPAPI)" Width="420" HorizontalAlignment="Left" />
-                        <PasswordBox x:Name="OlKey" Header="OneLibrary (USB) passphrase" Width="420" HorizontalAlignment="Left" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Save passphrases" Click="SaveKeys_Click" />
-                            <Button Content="Forget passphrases" Click="ForgetKeys_Click" />
-                        </StackPanel>
-                        <TextBlock Text="TwoLibrary does not include vendor passphrases." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </ScrollViewer>
+                    <StackPanel x:Name="UsbEmpty" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+                        <FontIcon Glyph="&#xE88E;" FontSize="48" />
+                        <TextBlock Text="Choose a USB stick" Style="{ThemeResource SubtitleTextBlockStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="Export a playlist to USB in djay Pro, plug the stick in, and select it here." Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                 </Grid>
-            </ScrollViewer>
+
+                <!-- LIBRARIES -->
+                <Grid x:Name="LibrariesPanel" Visibility="Collapsed" Padding="16" RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <RadioButtons x:Name="LibSide" SelectedIndex="0" MaxColumns="2" SelectionChanged="LibSide_Changed">
+                            <x:String>rekordbox</x:String>
+                            <x:String>djay</x:String>
+                        </RadioButtons>
+                        <RadioButtons x:Name="LibMode" SelectedIndex="0" MaxColumns="2" SelectionChanged="LibSide_Changed">
+                            <x:String>Tracks</x:String>
+                            <x:String>Playlists</x:String>
+                        </RadioButtons>
+                        <AutoSuggestBox x:Name="LibSearch" PlaceholderText="Search" Width="240" QueryIcon="Find" TextChanged="LibSearch_TextChanged" VerticalAlignment="Center" />
+                        <Button Content="Reload" Click="LibReload_Click" VerticalAlignment="Center" />
+                        <Button Content="Export rekordbox XML…" Click="LibXml_Click" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="1">
+                        <TextBlock x:Name="LibHeader" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                        <TextBlock x:Name="LibStatus" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <ListView x:Name="LibTracks" Grid.Row="2" SelectionMode="Single">
+                        <ListView.Header>
+                            <Grid Padding="12,4" ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="3*" /><ColumnDefinition Width="2*" /><ColumnDefinition Width="60" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                <TextBlock Text="Title" FontWeight="SemiBold" /><TextBlock Grid.Column="1" Text="Artist" FontWeight="SemiBold" /><TextBlock Grid.Column="2" Text="Time" FontWeight="SemiBold" /><TextBlock Grid.Column="3" Text="Cues" FontWeight="SemiBold" /><TextBlock Grid.Column="4" Text="Both" FontWeight="SemiBold" />
+                            </Grid>
+                        </ListView.Header>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="3*" /><ColumnDefinition Width="2*" /><ColumnDefinition Width="60" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Artist}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Duration}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding CueSummary}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="4" Text="{Binding BothApps}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <ListView x:Name="LibPlaylists" Grid.Row="2" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="LibPlaylists_SelectionChanged">
+                        <ListView.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Text}" /></DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+
+                <!-- SYNC -->
+                <ScrollViewer x:Name="SyncPanel" Visibility="Collapsed" Padding="24">
+                    <StackPanel Spacing="12" MaxWidth="1000" HorizontalAlignment="Left">
+                        <TextBlock Text="Sync rekordbox and djay" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="TwoLibrary compares hot cues, loops and playlists in both apps. Close the app that will receive changes first; every write makes a verified backup." />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Compare now" Click="Sync_Click" />
+                            <Button x:Name="ApplyButton" Content="Write changes" Style="{ThemeResource AccentButtonStyle}" Visibility="Collapsed" Click="Apply_Click" />
+                        </StackPanel>
+                        <InfoBar x:Name="SyncInfo" IsOpen="False" IsClosable="True" />
+                        <TextBlock x:Name="SyncHeadline" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <ItemsControl x:Name="SyncOps">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Padding="0,3">
+                                        <TextBlock Text="{Binding Title}" />
+                                        <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel x:Name="SyncInitial" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                            <TextBlock Text="Before the first sync, pick which app wins differences:" VerticalAlignment="Center" />
+                            <Button Content="Use rekordbox" Click="InitialRb_Click" />
+                            <Button Content="Use djay" Click="InitialDj_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- CONFLICTS -->
+                <Grid x:Name="ConflictsPanel" Visibility="Collapsed" Padding="24" RowSpacing="10">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Conflicts" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="The same cue or playlist was changed differently in both apps. Choose which version to keep; it is written the next time you sync." />
+                    </StackPanel>
+                    <ListView x:Name="ConflictList" Grid.Row="1" SelectionMode="Single">
+                        <ListView.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Title}" TextWrapping="Wrap" /></DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                        <Button Content="Keep rekordbox" Click="KeepRb_Click" />
+                        <Button Content="Keep djay" Click="KeepDj_Click" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- BACKUPS -->
+                <Grid x:Name="BackupsPanel" Visibility="Collapsed" Padding="24" RowSpacing="10">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Backups" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="TwoLibrary backs up a library before every write. Restoring puts that copy back (quit the app first); your current files are saved first." />
+                    </StackPanel>
+                    <ListView x:Name="BackupList" Grid.Row="1" SelectionMode="Single">
+                        <ListView.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Text}" /></DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                        <Button Content="Show in Explorer" Click="BackupShow_Click" />
+                        <Button Content="Restore…" Click="BackupRestore_Click" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- SETTINGS -->
+                <ScrollViewer x:Name="SettingsPanel" Visibility="Collapsed" Padding="24">
+                    <StackPanel Spacing="10" MaxWidth="760" HorizontalAlignment="Left">
+                        <TextBlock Text="Settings" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <ToggleSwitch x:Name="Experimental" Header="Write changes to rekordbox and djay (testing mode)" Toggled="Setting_Toggled" />
+                        <ToggleSwitch x:Name="AutoSync" Header="Sync automatically when an app quits" Toggled="Setting_Toggled" />
+                        <ComboBox x:Name="Direction" Header="Direction" SelectionChanged="Direction_Changed" Width="260">
+                            <ComboBoxItem Content="Both ways" Tag="both" />
+                            <ComboBoxItem Content="rekordbox → djay" Tag="rekordbox_to_djay" />
+                            <ComboBoxItem Content="djay → rekordbox" Tag="djay_to_rekordbox" />
+                        </ComboBox>
+                        <ToggleSwitch x:Name="CreateMissing" Header="Create playlists that exist in one app only" Toggled="Setting_Toggled" />
+                        <ToggleSwitch x:Name="PerfLock" Header="Performance Lock (no writes or scans while you play)" Toggled="Setting_Toggled" />
+                        <ToggleSwitch x:Name="AtLogin" Header="Start TwoLibrary when I sign in" Toggled="Setting_Toggled" />
+                        <TextBlock Text="Database passphrases (advanced)" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
+                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="TwoLibrary already knows the standard passphrases. Only fill these in if AlphaTheta changes them." />
+                        <PasswordBox x:Name="RbKey" Header="rekordbox master.db" Width="420" HorizontalAlignment="Left" />
+                        <PasswordBox x:Name="OlKey" Header="USB OneLibrary" Width="420" HorizontalAlignment="Left" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Save passphrases" Click="SaveKeys_Click" />
+                            <Button Content="Use built-in passphrases" Click="ForgetKeys_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
         </NavigationView>
     </Grid>
 </Window>

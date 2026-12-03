@@ -89,6 +89,8 @@ jobs:
           if (-not (Test-Path $exe)) { Get-Content install.log -Tail 50; throw "not installed" }
           & $exe --version
           & $exe --json compat
+          & apps/windows/launch-test.ps1
+          if ($LASTEXITCODE -ne 0) { throw "launch test failed" }
           Start-Process msiexec.exe -Wait -ArgumentList "/x `"$($msi.FullName)`" /qn"
           if (Test-Path $exe) { throw "not uninstalled" }
       - uses: actions/upload-artifact@v4
