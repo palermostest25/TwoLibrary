@@ -3,6 +3,7 @@
 
 pub mod apps;
 pub mod fsio;
+pub mod known_keys;
 pub mod lock;
 pub mod process;
 pub mod sqlite;

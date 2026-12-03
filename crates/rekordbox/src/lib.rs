@@ -38,10 +38,19 @@ pub fn source_info(db: &Path) -> SourceInfo {
 pub fn key_for(db: &Path, configured: Option<&Passphrase>) -> Result<Option<Passphrase>, String> {
     match is_plain_sqlite(db) {
         Ok(true) => Ok(None),
-        Ok(false) => match configured.cloned().or_else(|| std::env::var("TWOLIBRARY_REKORDBOX_KEY").ok().map(Passphrase)) {
-            Some(k) => Ok(Some(k)),
-            None => Err("master.db is encrypted; provide the SQLCipher passphrase (TWOLIBRARY_REKORDBOX_KEY or `twolibrary keys set rekordbox`)".into()),
-        },
+        Ok(false) => Ok(Some(
+            configured
+                .cloned()
+                .or_else(|| {
+                    std::env::var("TWOLIBRARY_REKORDBOX_KEY")
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                        .map(Passphrase)
+                })
+                .unwrap_or_else(|| {
+                    Passphrase(twolibrary_platform::known_keys::REKORDBOX_MASTER_DB.into())
+                }),
+        )),
         Err(e) => Err(e.to_string()),
     }
 }

@@ -40,7 +40,10 @@ pub struct Session {
 impl Session {
     pub fn open(paths: Paths) -> Result<Self> {
         let store = paths.open_store()?;
-        let config = Config::load(&store)?;
+        let mut config = Config::load(&store)?;
+        if auto_detect_libraries(&mut config) {
+            config.save(&store)?;
+        }
         Ok(Session {
             paths,
             store,
@@ -114,6 +117,35 @@ impl Session {
             self.registry.explain(&snap.source)
         }
     }
+}
+
+/// Fill in library paths that are not configured yet with the first existing
+/// default location. Returns true when something was set. Explicit choices
+/// are never replaced.
+pub fn auto_detect_libraries(config: &mut Config) -> bool {
+    if std::env::var_os("TWOLIBRARY_NO_AUTODETECT").is_some() {
+        return false;
+    }
+    let mut changed = false;
+    if config.rekordbox_db.is_none() {
+        if let Some(p) = twolibrary_platform::apps::rekordbox_db_candidates()
+            .into_iter()
+            .find(|p| p.is_file())
+        {
+            config.rekordbox_db = Some(p);
+            changed = true;
+        }
+    }
+    if config.djay_db.is_none() {
+        if let Some(p) = twolibrary_platform::apps::djay_db_candidates()
+            .into_iter()
+            .find(|p| p.is_file())
+        {
+            config.djay_db = Some(p);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Write paths each adapter implements (used only in testing mode).

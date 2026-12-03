@@ -218,3 +218,130 @@ pub fn eject(root: &Path) -> Result<String> {
         )))
     }
 }
+
+/// A mounted volume that could hold a Pioneer library.
+#[derive(Debug, Clone, Serialize)]
+pub struct VolumeSummary {
+    pub path: PathBuf,
+    pub name: String,
+    pub filesystem: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+    pub has_pioneer: bool,
+    pub has_onelibrary: bool,
+    pub has_legacy: bool,
+    /// Legacy library written by TwoLibrary and unchanged since.
+    pub converted: bool,
+    pub pending_recovery: bool,
+}
+
+fn candidate_mounts() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if cfg!(target_os = "macos") {
+        if let Ok(rd) = std::fs::read_dir("/Volumes") {
+            for e in rd.flatten() {
+                let p = e.path();
+                // The boot volume appears as a symlink to "/".
+                if std::fs::symlink_metadata(&p)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                out.push(p);
+            }
+        }
+    } else if cfg!(windows) {
+        let system = std::env::var("SystemDrive")
+            .unwrap_or_else(|_| "C:".into())
+            .to_ascii_uppercase();
+        for l in b'A'..=b'Z' {
+            let d = format!("{}:", l as char);
+            if d == system {
+                continue;
+            }
+            let p = PathBuf::from(format!("{d}\\"));
+            if p.exists() {
+                out.push(p);
+            }
+        }
+    } else {
+        let user = std::env::var("USER").unwrap_or_default();
+        for base in [
+            format!("/media/{user}"),
+            format!("/run/media/{user}"),
+            "/media".into(),
+            "/mnt".into(),
+        ] {
+            if let Ok(rd) = std::fs::read_dir(&base) {
+                out.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Summarise one mount point without reading any encrypted database.
+pub fn summarize_volume(path: &Path) -> VolumeSummary {
+    let vol = twolibrary_platform::volume::probe(path).ok();
+    let stick = twolibrary_usb::Stick::detect(path);
+    let manifest = stick
+        .as_ref()
+        .and_then(twolibrary_usb::stick::read_manifest);
+    let converted = match (&stick, &manifest) {
+        (Some(s), Some(m)) => {
+            twolibrary_usb::stick::file_state(&s.export_pdb())
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&m.export_pdb)
+        }
+        _ => false,
+    };
+    VolumeSummary {
+        path: path.to_path_buf(),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| path.to_string_lossy().to_string()),
+        filesystem: vol.as_ref().and_then(|v| v.filesystem.clone()),
+        total_bytes: vol.as_ref().and_then(|v| v.total_bytes),
+        available_bytes: vol.as_ref().and_then(|v| v.available_bytes),
+        has_pioneer: stick.is_some(),
+        has_onelibrary: stick.as_ref().is_some_and(|s| s.onelibrary_db().is_file()),
+        has_legacy: stick.as_ref().is_some_and(|s| s.export_pdb().is_file()),
+        converted,
+        pending_recovery: stick.as_ref().is_some_and(|s| s.journal().exists()),
+    }
+}
+
+/// Mounted removable or secondary volumes, sticks with a Pioneer library first.
+pub fn list_volumes() -> Vec<VolumeSummary> {
+    let mut v: Vec<VolumeSummary> = candidate_mounts()
+        .iter()
+        .map(|p| summarize_volume(p))
+        .collect();
+    v.sort_by_key(|s| (!s.has_onelibrary, !s.has_pioneer, s.name.to_lowercase()));
+    v
+}
+
+/// Dry run plus apply in one step, for the app's Convert button. The
+/// existing-library policy comes from the user's choice in the dialog.
+pub fn convert(
+    paths: &Paths,
+    store: &Store,
+    config: &Config,
+    root: &Path,
+    opts: &PlanOptions,
+    key_override: Option<Passphrase>,
+) -> Result<(UsbPlan, Option<twolibrary_usb::ApplyReport>)> {
+    let p = plan(paths, store, config, root, opts, key_override.clone())?;
+    if p.action != twolibrary_usb::plan::PlanAction::Write {
+        return Ok((p, None));
+    }
+    let r = apply(paths, store, config, &p.plan_id, key_override)?;
+    Ok((p, Some(r)))
+}

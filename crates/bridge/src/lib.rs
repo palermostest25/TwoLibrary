@@ -104,7 +104,12 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
                 o.initial_source_playlists = Some(side(v)?);
             }
             let (p, rep) = appsync::plan(&mut sess, o)?;
-            json!({"plan": p, "scan": rep})
+            let ops_view: Vec<Value> = p
+                .ops
+                .iter()
+                .map(|o| json!({"op_id": o.op_id, "target": o.target, "summary": o.action.summary(), "reason": o.reason}))
+                .collect();
+            json!({"plan": p, "scan": rep, "ops_view": ops_view})
         }
         "sync_apply" => {
             serde_json::to_value(appsync::apply(&mut session(&r)?, &s(a, "plan_id")?)?)?
@@ -135,6 +140,48 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
             )?;
             json!({"tracks": n})
         }
+        "usb_volumes" => serde_json::to_value(usb::list_volumes())?,
+        "usb_convert" => {
+            let p = paths(&r);
+            let store = p.open_store()?;
+            let cfg = twolibrary_app::Config::load(&store)?;
+            let opts: twolibrary_usb::PlanOptions = match a.get("options") {
+                Some(o) if !o.is_null() => serde_json::from_value(o.clone())?,
+                _ => twolibrary_usb::PlanOptions {
+                    profile: Some("xdj-rr".into()),
+                    ..Default::default()
+                },
+            };
+            let (plan, report) = usb::convert(
+                &p,
+                &store,
+                &cfg,
+                &PathBuf::from(s(a, "volume")?),
+                &opts,
+                usb_key(&r),
+            )?;
+            json!({"plan": plan, "report": report})
+        }
+        "library_browse" => serde_json::to_value(twolibrary_app::browse::browse(
+            &session(&r)?,
+            side(&a["side"])?,
+        )?)?,
+        "backups" => serde_json::to_value(twolibrary_app::browse::list_backups(&session(&r)?))?,
+        "backup_restore" => {
+            let sess = session(&r)?;
+            let safety = twolibrary_app::browse::restore(
+                &sess,
+                side(&a["side"])?,
+                &PathBuf::from(s(a, "dir")?),
+            )?;
+            json!({"restored": true, "previous_files_saved_in": safety})
+        }
+        "library_candidates" => json!({
+            "rekordbox": twolibrary_platform::apps::rekordbox_db_candidates().into_iter().filter(|p| p.is_file()).collect::<Vec<_>>(),
+            "djay": twolibrary_platform::apps::djay_db_candidates().into_iter().filter(|p| p.is_file()).collect::<Vec<_>>(),
+            "rekordbox_installed": twolibrary_platform::apps::find_rekordbox(),
+            "djay_installed": twolibrary_platform::apps::find_djay(),
+        }),
         "usb_inspect" => serde_json::to_value(usb::inspect(
             &paths(&r),
             &PathBuf::from(s(a, "volume")?),
@@ -344,6 +391,30 @@ mod tests {
         assert_eq!(v["ok"], false);
         let v: Value = serde_json::from_str(&call_json(r#"{"cmd":"nope"}"#)).unwrap();
         assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn usb_convert_and_volumes() {
+        let stick = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        twolibrary_usb::testkit::make_onelibrary_stick(stick.path(), &Default::default()).unwrap();
+        let req = json!({
+            "cmd": "usb_convert",
+            "data_dir": home.path(),
+            "keys": {"onelibrary": twolibrary_usb::testkit::TEST_PASSPHRASE},
+            "args": {"volume": stick.path()},
+        });
+        let v: Value = serde_json::from_str(&call_json(&req.to_string())).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["result"]["report"]["verified_tracks"], 4);
+        assert_eq!(v["result"]["plan"]["tracks"][0]["title"], "Tone 1");
+        let again: Value = serde_json::from_str(&call_json(&req.to_string())).unwrap();
+        assert_eq!(again["result"]["plan"]["action"], "up_to_date");
+        assert!(again["result"]["report"].is_null());
+        let v: Value = serde_json::from_str(&call_json(r#"{"cmd":"usb_volumes"}"#)).unwrap();
+        assert_eq!(v["ok"], true);
+        let s = twolibrary_app::usb::summarize_volume(stick.path());
+        assert!(s.has_onelibrary && s.has_legacy && s.converted);
     }
 
     #[test]

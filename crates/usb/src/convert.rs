@@ -30,6 +30,12 @@ pub struct SkippedTrack {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TrackReport {
     pub content_id: u32,
+    pub title: String,
+    pub artist: String,
+    /// Device-relative audio path.
+    pub path: String,
+    pub bpm_x100: u32,
+    pub duration_s: u32,
     pub hot_cues_legacy: usize,
     pub hot_cues_extended: usize,
     pub memory_cues: usize,
@@ -150,6 +156,11 @@ pub fn build(
         }
         let mut report = TrackReport {
             content_id: t.content_id,
+            title: t.title.clone(),
+            artist: ol.artists.get(&t.artist_id).cloned().unwrap_or_default(),
+            path: t.path.clone(),
+            bpm_x100: t.bpmx100,
+            duration_s: t.length_s,
             ..Default::default()
         };
         let analysis = check_analysis(stick, t, &mut report, &mut reused);

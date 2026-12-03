@@ -76,7 +76,14 @@ fn reads_plain_and_encrypted() {
 
     let enc = d.path().join("master.db");
     make(&enc, Some("test-key"));
-    assert!(key_for(&enc, None).is_err() || std::env::var("TWOLIBRARY_REKORDBOX_KEY").is_ok());
+    // Encrypted libraries default to the built-in rekordbox passphrase (which
+    // does not open this synthetic file); an explicit key overrides it.
+    if std::env::var("TWOLIBRARY_REKORDBOX_KEY").is_err() {
+        let k = key_for(&enc, None).unwrap().unwrap();
+        assert_eq!(k.0, twolibrary_platform::known_keys::REKORDBOX_MASTER_DB);
+        assert!(read_library(&enc, Some(&k)).is_err());
+    }
+    assert!(key_for(&plain, None).unwrap().is_none());
     let k = twolibrary_platform::sqlite::Passphrase("test-key".into());
     let s2 = read_library(&enc, Some(&k)).unwrap();
     assert_eq!(s2.tracks, s.tracks);

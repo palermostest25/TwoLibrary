@@ -50,11 +50,30 @@ pub fn get(paths: &Paths, name: KeyName) -> Option<Passphrase> {
             return Some(Passphrase(v));
         }
     }
-    std::fs::read_to_string(key_path(paths, name))
+    if let Some(k) = std::fs::read_to_string(key_path(paths, name))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(Passphrase)
+    {
+        return Some(Passphrase(k));
+    }
+    Some(Passphrase(builtin(name).to_string()))
+}
+
+/// The community-published default for each database format.
+pub fn builtin(name: KeyName) -> &'static str {
+    match name {
+        KeyName::Rekordbox => twolibrary_platform::known_keys::REKORDBOX_MASTER_DB,
+        KeyName::OneLibrary => twolibrary_platform::known_keys::ONELIBRARY_EXPORT_DB,
+    }
+}
+
+/// Whether the user overrode the built-in passphrase.
+pub fn is_custom(paths: &Paths, name: KeyName) -> bool {
+    std::env::var(name.env())
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+        || key_path(paths, name).is_file()
 }
 
 pub fn set(paths: &Paths, name: KeyName, value: &str) -> std::io::Result<PathBuf> {

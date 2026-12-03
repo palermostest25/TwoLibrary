@@ -6,6 +6,7 @@
 //! advance baselines, and drive the USB converter. Nothing in this crate talks
 //! to a network.
 
+pub mod browse;
 pub mod config;
 pub mod doctor;
 pub mod keys;
