@@ -121,7 +121,7 @@ extension PageHeader where Trailing == EmptyView {
 }
 
 /// A big number with a caption.
-struct Stat: View {
+struct CountStat: View {
     let value: Int
     let label: String
     var body: some View {

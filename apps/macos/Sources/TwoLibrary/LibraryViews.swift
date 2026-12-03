@@ -217,9 +217,9 @@ struct SyncView: View {
                 }
             }
             HStack(spacing: 22) {
-                Stat(value: summary?.tracks ?? 0, label: "tracks")
-                Stat(value: summary?.cues ?? 0, label: "cues")
-                Stat(value: summary?.playlists ?? 0, label: "playlists")
+                CountStat(value: summary?.tracks ?? 0, label: "tracks")
+                CountStat(value: summary?.cues ?? 0, label: "cues")
+                CountStat(value: summary?.playlists ?? 0, label: "playlists")
             }
             if running == true && receives {
                 Label("Quit \(side == "djay" ? "djay" : "rekordbox") before syncing so it can receive changes", systemImage: "exclamationmark.circle")
