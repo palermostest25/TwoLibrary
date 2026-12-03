@@ -17,6 +17,10 @@ Start-Sleep -Seconds 30
 $p.Refresh()
 if ($p.HasExited) {
   Write-Host "::error::TwoLibrary exited with code $($p.ExitCode)"
+  $log = Join-Path $env:TWOLIBRARY_HOME "logs\app-errors.log"
+  if (Test-Path $log) { Write-Host "---- app-errors.log ----"; Get-Content $log }
+  Write-Host "---- install folder (.pri/.xbf) ----"
+  Get-ChildItem (Split-Path $Exe) -Recurse -Include *.pri, *.xbf | Select-Object -First 20 FullName | Format-Table -HideTableHeaders
   Get-WinEvent -LogName Application -MaxEvents 30 | Where-Object { $_.Message -match 'TwoLibrary' } | Format-List TimeCreated, Message
   subst T: /d
   exit 1

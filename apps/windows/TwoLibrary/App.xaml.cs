@@ -13,12 +13,50 @@ public partial class App : Application
     private TaskbarIcon? _tray;
     private MenuFlyoutItem? _trayStatus;
 
+    public static string CrashLogPath
+    {
+        get
+        {
+            var home = Environment.GetEnvironmentVariable("TWOLIBRARY_HOME");
+            var dir = string.IsNullOrEmpty(home)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TwoLibrary")
+                : home;
+            return Path.Combine(dir, "logs", "app-errors.log");
+        }
+    }
+
+    public static void LogError(string where, Exception ex)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CrashLogPath)!);
+            File.AppendAllText(CrashLogPath, $"[{DateTime.Now:O}] {where}: {ex}\n\n");
+        }
+        catch { }
+    }
+
     public App()
     {
+        AppDomain.CurrentDomain.UnhandledException += (s, e) => { if (e.ExceptionObject is Exception ex) LogError("unhandled", ex); };
+        TaskScheduler.UnobservedTaskException += (s, e) => { LogError("task", e.Exception); e.SetObserved(); };
+        UnhandledException += (s, e) => LogError("xaml", e.Exception);
         InitializeComponent();
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try
+        {
+            Launch();
+        }
+        catch (Exception ex)
+        {
+            LogError("launch", ex);
+            throw;
+        }
+    }
+
+    private void Launch()
     {
         _window = new MainWindow();
         _tray = BuildTray();
