@@ -37,17 +37,18 @@ extension View {
         }
     }
 
-    /// The prominent action of a page.
+    /// The prominent action of a page. Pass `large: false` inside a row of
+    /// small buttons so it lines up with them.
     @ViewBuilder
-    func primaryAction() -> some View {
+    func primaryAction(large: Bool = true) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            self.buttonStyle(.glassProminent).controlSize(.large)
+            self.buttonStyle(.glassProminent).controlSize(large ? .large : .small)
         } else {
-            self.buttonStyle(.borderedProminent).controlSize(.large)
+            self.buttonStyle(.borderedProminent).controlSize(large ? .large : .small)
         }
         #else
-        self.buttonStyle(.borderedProminent).controlSize(.large)
+        self.buttonStyle(.borderedProminent).controlSize(large ? .large : .small)
         #endif
     }
 
@@ -128,6 +129,33 @@ struct CountStat: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(value.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
             Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Whether rekordbox or djay is open, shown the same way on every page:
+/// closed (green) is ready to receive changes, open (orange) is not.
+struct RunningBadge: View {
+    let running: Bool?
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+        .help(running == true ? "Open — quit it before syncing so it can receive changes" : (running == false ? "Closed — ready to receive changes" : "TwoLibrary cannot tell whether it is open"))
+    }
+    private var text: String {
+        switch running {
+        case .some(true): return "Open"
+        case .some(false): return "Closed"
+        case .none: return "Unknown"
+        }
+    }
+    private var color: Color {
+        switch running {
+        case .some(true): return .orange
+        case .some(false): return .green
+        case .none: return Color.secondary.opacity(0.4)
         }
     }
 }

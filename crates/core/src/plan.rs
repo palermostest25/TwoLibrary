@@ -174,6 +174,10 @@ pub struct Conflict {
     pub base: serde_json::Value,
     pub rekordbox: serde_json::Value,
     pub djay: serde_json::Value,
+    /// The entity has no baseline yet (first comparison): it is settled by
+    /// choosing an initial source for the plan, not one by one.
+    #[serde(default)]
+    pub initial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

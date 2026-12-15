@@ -59,7 +59,9 @@ vectors.
   fs4, dirs, clap, tracing, time, plist, percent-encoding,
   unicode-normalization, binrw, fallible-iterator, thiserror, anyhow,
   tempfile — MIT and/or Apache-2.0.
-- macOS app: Apple system frameworks only.
+- macOS app: Apple system frameworks and **Sparkle** (MIT,
+  <https://github.com/sparkle-project/Sparkle>) for updates, embedded as
+  `Contents/Frameworks/Sparkle.framework`.
 - Windows app: Microsoft.WindowsAppSDK (MIT), H.NotifyIcon.WinUI (MIT),
   System.Security.Cryptography.ProtectedData (MIT).
 

@@ -39,7 +39,7 @@ struct MainWindow: View {
                 ForEach(Pane.allCases) { p in
                     NavigationLink(value: p) {
                         Label(p.rawValue, systemImage: p.symbol)
-                            .badge(p == .conflicts ? model.conflicts.count : 0)
+                            .badge(p == .conflicts ? model.conflictCount : 0)
                     }
                 }
             }
@@ -59,8 +59,8 @@ struct MainWindow: View {
                 case .home: HomeView(pane: $pane)
                 case .usb: USBConverterView()
                 case .libraries: LibrariesView()
-                case .sync: SyncView()
-                case .conflicts: ConflictsView()
+                case .sync: SyncView(pane: $pane)
+                case .conflicts: ConflictsView(pane: $pane)
                 case .backups: BackupsView()
                 case .settings: SettingsView()
                 }
@@ -89,7 +89,9 @@ struct Card<Content: View>: View {
             content
         }
         .padding(18)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        // maxHeight lets cards side by side share one height (see HomeView);
+        // in a scroll view it has no effect.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel(tint: tint)
     }
 }
@@ -112,18 +114,32 @@ struct HomeView: View {
                         Text(model.status.message).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { pane = .sync; Task { await model.planSync() } } label: {
-                        Label("Sync rekordbox ⇄ djay", systemImage: "arrow.triangle.2.circlepath")
+                    if model.status.state == "conflict" {
+                        Button { pane = .sync } label: {
+                            Label("Open Sync", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .secondaryAction()
+                        .controlSize(.large)
+                        Button { pane = .conflicts } label: {
+                            Label("Decide…", systemImage: "exclamationmark.triangle")
+                        }
+                        .primaryAction()
+                    } else {
+                        Button { pane = .sync } label: {
+                            Label("Sync rekordbox ⇄ djay", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .primaryAction()
                     }
-                    .primaryAction()
                 }
                 .padding(22)
                 .glassPanel(cornerRadius: 24, tint: model.status.tint)
 
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)], spacing: 16) {
+                // Same height side by side, whatever the length of each path.
+                HStack(alignment: .top, spacing: 16) {
                     AppCard(name: "rekordbox", side: "rekordbox", path: model.config?.rekordbox_db, running: model.status.rekordbox_running)
                     AppCard(name: "djay Pro", side: "djay", path: model.config?.djay_db, running: model.status.djay_running)
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 Card(title: "USB sticks", symbol: "externaldrive") {
                     if model.volumes.isEmpty {
@@ -180,16 +196,16 @@ struct AppCard: View {
     var body: some View {
         Card(title: name, symbol: side == "djay" ? "opticaldisc" : "music.note", tint: side == "djay" ? .purple : .blue) {
             if let p = path {
-                Text(p).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                Text(p).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(p)
+                Spacer(minLength: 0)
                 HStack {
-                    Circle().fill(running == true ? Color.green : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
-                    Text(running == nil ? "State unknown" : (running! ? "Open" : "Closed")).font(.caption)
+                    RunningBadge(running: running)
                     Spacer()
-                    Button("Change…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }.controlSize(.small)
+                    Button("Change…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }.secondaryAction().controlSize(.small)
                 }
             } else {
                 Text("No \(name) library found in the usual place.").foregroundStyle(.secondary)
-                Button("Choose library…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }
+                Button("Choose library…") { model.chooseLibrary(side == "djay" ? "djay_db" : "rekordbox_db") }.secondaryAction()
             }
         }
     }

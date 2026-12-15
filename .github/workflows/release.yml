@@ -30,6 +30,8 @@ concurrency:
 
 jobs:
   build:
+    # "updates" holds the update feed (below); it is not a version.
+    if: ${{ github.event.release.tag_name != 'updates' }}
     uses: ./.github/workflows/ci.yml
 
   publish:
@@ -56,3 +58,23 @@ jobs:
           prerelease: ${{ startsWith(env.TAG, 'v0.') }}
           make_latest: true
           files: release/*
+      # The macOS app checks this feed for updates (Sparkle; SUFeedURL in
+      # apps/macos/Resources/Info.plist). The DMG is signed with the
+      # SPARKLE_ED_PRIVATE_KEY secret, whose public key is in Info.plist.
+      - name: Publish the macOS update feed
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z "$SPARKLE_ED_PRIVATE_KEY" ]]; then
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY is not set; the update feed was not published"
+            exit 0
+          fi
+          DMG="$(ls release/*.dmg | head -1)"
+          BUILD="$(cat "$(find artifacts -name TwoLibrary-macos-build.txt | head -1)")"
+          apps/macos/scripts/make-appcast.sh "$DMG" "$TAG" "$BUILD" appcast.xml
+          if ! gh release view updates >/dev/null 2>&1; then
+            gh release create updates --prerelease --title "Update feed" \
+              --notes "The feed TwoLibrary for macOS checks for updates. Not a version: download the app from the other releases."
+          fi
+          gh release upload updates appcast.xml --clobber

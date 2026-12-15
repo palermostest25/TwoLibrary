@@ -230,7 +230,11 @@ struct OpView: Decodable, Identifiable {
 struct PlanConflict: Decodable, Identifiable {
     var conflict_id: String
     var description: String
+    /// First comparison of this cue or playlist: settled by choosing which
+    /// app wins the first sync, not one by one.
+    var initial: Bool?
     var id: String { conflict_id }
+    var isInitial: Bool { initial == true }
 }
 
 struct PlanBlocked: Decodable, Identifiable, Hashable {
@@ -304,15 +308,6 @@ struct SyncApplyReport: Decodable {
     var failed: [[String]]
     var sides_written: [String]
     var backups: [String]
-}
-
-struct StoredConflict: Decodable, Identifiable {
-    struct Inner: Decodable {
-        var conflict_id: String
-        var description: String
-    }
-    var conflict: Inner
-    var id: String { conflict.conflict_id }
 }
 
 struct BackupEntry: Decodable, Identifiable {

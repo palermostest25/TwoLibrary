@@ -26,16 +26,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct TwoLibraryApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    @StateObject private var updater = Updater()
 
     var body: some Scene {
         // First scene: the main window opens when the app starts.
         Window("TwoLibrary", id: "main") {
-            MainWindow().environmentObject(model)
+            MainWindow().environmentObject(model).environmentObject(updater)
         }
         .defaultSize(width: 1100, height: 720)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheck)
+            }
+        }
 
         MenuBarExtra {
-            MenuBarContent().environmentObject(model)
+            MenuBarContent().environmentObject(model).environmentObject(updater)
         } label: {
             Image(systemName: model.status.symbol)
                 .accessibilityLabel("TwoLibrary: \(model.status.label)")

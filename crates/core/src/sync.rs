@@ -387,6 +387,29 @@ impl<'a> Ctx<'a> {
         rb: serde_json::Value,
         dj: serde_json::Value,
     ) {
+        self.push_conflict(entity, description, base, rb, dj, false);
+    }
+
+    /// A difference found at the first comparison of an entity (no baseline).
+    fn initial_conflict(
+        &mut self,
+        entity: EntityRef,
+        description: String,
+        rb: serde_json::Value,
+        dj: serde_json::Value,
+    ) {
+        self.push_conflict(entity, description, serde_json::Value::Null, rb, dj, true);
+    }
+
+    fn push_conflict(
+        &mut self,
+        entity: EntityRef,
+        description: String,
+        base: serde_json::Value,
+        rb: serde_json::Value,
+        dj: serde_json::Value,
+        initial: bool,
+    ) {
         let id = crate::digest::json_digest(&(&entity, &description))[..12].to_string();
         self.plan.conflicts.push(Conflict {
             conflict_id: id,
@@ -395,6 +418,7 @@ impl<'a> Ctx<'a> {
             base,
             rekordbox: rb,
             djay: dj,
+            initial,
         });
     }
 }
@@ -606,10 +630,9 @@ fn plan_cues(ctx: &mut Ctx) {
                     (Some(x), Some(y)) if !x.equivalent(y, CROSS_APP_TOLERANCE_US) => match input.options.initial_source_cues {
                         Some(Side::Rekordbox) => push(Side::Djay, k, d, r),
                         Some(Side::Djay) => push(Side::Rekordbox, k, r, d),
-                        None => ctx.conflict(
+                        None => ctx.initial_conflict(
                             entity,
                             format!("{k} differs between the apps (initial reconciliation; choose a source)"),
-                            serde_json::Value::Null,
                             js(&r),
                             js(&d),
                         ),
@@ -929,6 +952,12 @@ fn plan_pair(
                     entity.clone(),
                 );
             }
+            None if initial => ctx.initial_conflict(
+                entity.clone(),
+                format!("named differently: {:?} vs {:?}", rs.name, ds.name),
+                js(&rs.name),
+                js(&ds.name),
+            ),
             None => ctx.conflict(
                 entity.clone(),
                 format!("renamed differently: {:?} vs {:?}", rs.name, ds.name),
@@ -1026,6 +1055,7 @@ fn plan_pair(
         }
     };
     match merged {
+        Err(msg) if initial => ctx.initial_conflict(eentity, msg, js(&rs.entries), js(&ds.entries)),
         Err(msg) => ctx.conflict(
             eentity,
             msg,

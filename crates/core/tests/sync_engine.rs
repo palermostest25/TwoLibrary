@@ -249,6 +249,7 @@ fn concurrent_edit_is_conflict_and_stays_until_resolved() {
     w.dj.cues.get_mut("d0").unwrap()[0].start_us = 4_000_000;
     let p = w.plan(all_caps(), SyncOptions::default());
     assert_eq!(p.conflicts.len(), 1);
+    assert!(!p.conflicts[0].initial);
     assert!(p.ops.is_empty());
     w.apply_and_advance(&p);
     // Conflict persists.
@@ -467,6 +468,10 @@ fn initial_difference_requires_choice() {
     w.dj.cues.insert("d0".into(), vec![hot(0, 9000)]);
     let p = w.plan(all_caps(), SyncOptions::default());
     assert_eq!(p.conflicts.len(), 1);
+    assert!(
+        p.conflicts[0].initial,
+        "a first-comparison difference is initial"
+    );
     let p = w.plan(
         all_caps(),
         SyncOptions {

@@ -7,11 +7,17 @@
     <key>CFBundleIdentifier</key><string>io.github.twolibrary.TwoLibrary</string>
     <key>CFBundleExecutable</key><string>TwoLibrary</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>CFBundleVersion</key><string>__BUILD__</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHumanReadableCopyright</key><string>MIT License. Not affiliated with AlphaTheta or Algoriddim.</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Sparkle updates: feed rewritten by the release workflow; DMGs signed with the matching private key (secret SPARKLE_ED_PRIVATE_KEY). -->
+    <key>SUFeedURL</key><string>https://github.com/palermostest25/TwoLibrary/releases/download/updates/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>FlF152rhetgGfCv1e6BfntEw8M51stk9bdbYOGURgFg=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict>
 </plist>

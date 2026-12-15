@@ -28,7 +28,6 @@ final class AppModel: ObservableObject {
     @Published var libraryErrors: [String: String] = [:]
     @Published var syncPlan: SidePlanResult?
     @Published var syncResult: SyncApplyReport?
-    @Published var conflicts: [StoredConflict] = []
     @Published var backups: [BackupEntry] = []
     @Published var diagnosticsCopied = false
     /// Which app wins where both have different cues at the first sync.
@@ -220,7 +219,41 @@ final class AppModel: ObservableObject {
         }
         syncResult = nil
         syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan", args) })
-        await refreshConflicts()
+        if let p = syncPlan { reflect(p) }
+    }
+
+    /// Conflicts still waiting for a decision, from the latest comparison
+    /// (or the background agent's, before the Sync page has compared).
+    var conflictCount: Int { syncPlan?.plan.conflicts.count ?? status.conflicts ?? 0 }
+
+    /// Forget the first-sync winner and compare again.
+    func clearInitialWinner() async {
+        initialWinner = nil
+        await planSync()
+    }
+
+    /// Keep the status shown on Home in step with the comparison just made,
+    /// so Home and the Sync and Conflicts pages never disagree.
+    private func reflect(_ p: SidePlanResult) {
+        var s = status
+        let changes = p.ops_view.count
+        s.conflicts = p.plan.conflicts.count
+        s.pending_changes = changes + p.plan.blocked.count + p.plan.held.count
+        s.last_plan = p.plan.plan_id
+        if !p.plan.conflicts.isEmpty {
+            s.state = "conflict"
+            s.message = "\(p.plan.conflicts.count) conflicts need a decision"
+        } else if changes > 0 {
+            s.state = "pending"
+            s.message = "\(changes) changes ready to write when the target app is closed"
+        } else if (s.pending_changes ?? 0) > 0 {
+            s.state = "pending"
+            s.message = "\(s.pending_changes ?? 0) changes are waiting for validated write support"
+        } else {
+            s.state = "ready"
+            s.message = "libraries are in step"
+        }
+        status = s
     }
 
     func setDirection(_ d: String) async {
@@ -265,13 +298,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshConflicts() async {
-        if let c = await run("Loading conflicts…", { try Bridge.decode([StoredConflict].self, "conflicts") }) { conflicts = c }
-    }
-
+    /// Keep one app's version of a cue or playlist changed in both apps.
+    /// Nothing is written until the next sync.
     func resolve(_ id: String, keep: String) async {
         _ = await run("Resolving…", { try Bridge.call("resolve_conflict", ["conflict_id": id, "keep": keep]) })
-        await refreshConflicts()
         await planSync()
     }
 

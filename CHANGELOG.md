@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Conflicts page lists the conflicts from the latest comparison, so it
+  agrees with Home and Sync (it could show "No conflicts" while Home said
+  43). First-sync differences are marked `initial` in the plan and settled
+  by choosing which app wins; only conflicts after a sync are decided one
+  by one.
+- macOS: Sync page shows the first-sync choice and the Sync button above the
+  list of possible matches (now collapsible); the changes card no longer
+  says "Everything is in sync" while conflicts wait; the chosen winner is
+  shown and can be changed.
+- macOS: Home shows "Decide…" when conflicts wait; app cards share one
+  height; open/closed shown the same way on every page; Conflicts page
+  scrolls like the others; button sizes made consistent.
+- macOS: automatic updates (Sparkle). The app checks daily, and on
+  request from the app menu, the menu bar or Settings › Updates. Each
+  release publishes a signed feed to the `updates` release (secret
+  `SPARKLE_ED_PRIVATE_KEY`; script `apps/macos/scripts/make-appcast.sh`).
+- macOS: app icon (Dock, Finder, app switcher); source SVG and
+  `make-icns.py` in `apps/macos/Resources/AppIcon`.
+
 ## 0.3.1
 
 - Fix a crash reading djay records with multi-byte text (byte slicing

@@ -43,12 +43,25 @@ cp "$BIN" "$APP/Contents/MacOS/TwoLibrary"
 cp "$BUILD/twolibrary" "$APP/Contents/Resources/bin/twolibrary"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NO/" "$APPDIR/Resources/Info.plist" > "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
+cp "$APPDIR/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
+# Sparkle (updates). The app is not sandboxed, so its XPC services are not
+# needed; leaving them out keeps signing simple.
+SPARKLE="$(find "$BUILD/swift/artifacts" -type d -path '*Sparkle.xcframework/macos-*/Sparkle.framework' -prune 2>/dev/null | head -1 || true)"
+if [[ -z "$SPARKLE" ]]; then echo "Sparkle.framework not found under $BUILD/swift/artifacts" >&2; exit 1; fi
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/XPCServices"
+echo "$BUILD_NO" > "$OUT/TwoLibrary-macos-build.txt"
+
+# Sign inside out: Sparkle's helpers, the framework, the CLI, then the app.
+FW="$APP/Contents/Frameworks/Sparkle.framework"
+SIGN_INNER=("$FW/Versions/B/Autoupdate" "$FW/Versions/B/Updater.app" "$FW" "$APP/Contents/Resources/bin/twolibrary")
 if [[ -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$APP/Contents/Resources/bin/twolibrary"
+  for f in "${SIGN_INNER[@]}"; do codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$f"; done
   codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$APP"
 else
-  codesign --force -s - "$APP/Contents/Resources/bin/twolibrary"
+  for f in "${SIGN_INNER[@]}"; do codesign --force -s - "$f"; done
   codesign --force -s - "$APP"
 fi
 codesign --verify --strict "$APP"
