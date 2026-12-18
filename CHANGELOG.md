@@ -1,7 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- Playlists sync even when some of their tracks are in one app only: they
+  are compared and written over the tracks both apps have, and each app's
+  own extra tracks stay where they are (before, one missing track blocked
+  the whole playlist).
+- Playlists inside rekordbox folders are created at djay's top level as
+  "Folder ▸ Playlist" (djay folders cannot be written yet).
+- Separate directions for cues and for playlists; for the first sync,
+  choose per domain: ask me, rekordbox wins, djay wins, or (playlists)
+  merge both.
+- First-sync differences can be decided one by one; many decisions are
+  saved in one go (`resolve_conflicts`). Conflicts name the track or
+  playlist and show each app's version.
+- Names or folders that differ but changed in neither app are no longer
+  reported as conflicts.
+- CLI: `config set playlist-direction | initial-cues | initial-playlists`.
 - Conflicts page lists the conflicts from the latest comparison, so it
   agrees with Home and Sync (it could show "No conflicts" while Home said
   43). First-sync differences are marked `initial` in the plan and settled
