@@ -52,6 +52,10 @@ struct Config: Codable, Equatable {
     var djay_db: String?
     var auto_sync: Bool
     var direction: String
+    var playlist_direction: String?
+    var initial_cues: String?
+    var initial_playlists: String?
+    var merge_playlists: Bool?
     var performance_lock: Bool
     var writes_consented: Bool
     var experimental_writes: Bool
@@ -224,12 +228,28 @@ struct OpView: Decodable, Identifiable {
     var target: String
     var summary: String
     var reason: String
+    /// "cues" or "playlists".
+    var domain: String?
     var id: String { op_id }
+    var isCues: Bool { domain == "cues" }
+}
+
+/// What a plan entry is about ("track_cue", "playlist", "playlist_entries", "track").
+struct EntityTag: Decodable, Hashable {
+    var type: String
+    var isCues: Bool { type == "track_cue" || type == "track" }
 }
 
 struct PlanConflict: Decodable, Identifiable {
     var conflict_id: String
+    var entity: EntityTag?
     var description: String
+    /// "Artist – Title · hot cue A", "House / Deep".
+    var label: String?
+    var rekordbox_text: String?
+    var djay_text: String?
+    var isCues: Bool { entity?.isCues ?? false }
+    var title: String { (label?.isEmpty == false ? label : nil) ?? description }
     /// First comparison of this cue or playlist: settled by choosing which
     /// app wins the first sync, not one by one.
     var initial: Bool?
@@ -238,6 +258,7 @@ struct PlanConflict: Decodable, Identifiable {
 }
 
 struct PlanBlocked: Decodable, Identifiable, Hashable {
+    var entity: EntityTag?
     var target: String
     var reason: String
     var summary: String

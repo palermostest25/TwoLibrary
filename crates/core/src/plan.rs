@@ -178,6 +178,14 @@ pub struct Conflict {
     /// choosing an initial source for the plan, not one by one.
     #[serde(default)]
     pub initial: bool,
+    /// What is in conflict, for people: "Artist – Title · hot cue A".
+    #[serde(default)]
+    pub label: String,
+    /// Each app's version, for people: "1:23.4, “Drop”", "34 tracks".
+    #[serde(default)]
+    pub rekordbox_text: String,
+    #[serde(default)]
+    pub djay_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

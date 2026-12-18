@@ -254,6 +254,29 @@ impl Out {
     }
 }
 
+fn parse_direction(v: &str) -> Result<Direction, AppError> {
+    match v {
+        "both" => Ok(Direction::Both),
+        "rekordbox-to-djay" => Ok(Direction::RekordboxToDjay),
+        "djay-to-rekordbox" => Ok(Direction::DjayToRekordbox),
+        _ => Err(AppError::Config(
+            "direction: both | rekordbox-to-djay | djay-to-rekordbox".into(),
+        )),
+    }
+}
+
+/// "ask" (no winner), "rekordbox" or "djay"; "merge" for playlists.
+fn parse_winner(v: &str) -> Result<Option<Side>, AppError> {
+    match v {
+        "ask" => Ok(None),
+        "rekordbox" => Ok(Some(Side::Rekordbox)),
+        "djay" => Ok(Some(Side::Djay)),
+        _ => Err(AppError::Config(
+            "expected ask | rekordbox | djay (playlists also: merge)".into(),
+        )),
+    }
+}
+
 fn parse_bool(v: &str) -> Result<bool, AppError> {
     match v {
         "true" | "on" | "yes" | "1" => Ok(true),
@@ -351,18 +374,16 @@ fn run(cli: Cli) -> Result<(), AppError> {
                     "experimental-writes" => c.experimental_writes = parse_bool(&value)?,
                     "create-missing-playlists" => c.create_missing_playlists = parse_bool(&value)?,
                     "start-at-login" => c.start_at_login = parse_bool(&value)?,
-                    "direction" => {
-                        c.direction = match value.as_str() {
-                            "both" => Direction::Both,
-                            "rekordbox-to-djay" => Direction::RekordboxToDjay,
-                            "djay-to-rekordbox" => Direction::DjayToRekordbox,
-                            _ => {
-                                return Err(AppError::Config(
-                                    "direction: both | rekordbox-to-djay | djay-to-rekordbox"
-                                        .into(),
-                                ))
-                            }
-                        }
+                    "direction" => c.direction = parse_direction(&value)?,
+                    "playlist-direction" => c.playlist_direction = Some(parse_direction(&value)?),
+                    "initial-cues" => c.initial_cues = parse_winner(&value)?,
+                    "initial-playlists" => {
+                        c.merge_playlists = value == "merge";
+                        c.initial_playlists = if value == "merge" {
+                            None
+                        } else {
+                            parse_winner(&value)?
+                        };
                     }
                     _ => return Err(AppError::Config(format!("unknown setting {key}"))),
                 }

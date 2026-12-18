@@ -111,7 +111,13 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
             let ops_view: Vec<Value> = p
                 .ops
                 .iter()
-                .map(|o| json!({"op_id": o.op_id, "target": o.target, "summary": o.action.summary(), "reason": o.reason}))
+                .map(|o| {
+                    let domain = match o.action {
+                        twolibrary_core::plan::Action::UpdateCues { .. } => "cues",
+                        _ => "playlists",
+                    };
+                    json!({"op_id": o.op_id, "target": o.target, "summary": o.action.summary(), "reason": o.reason, "domain": domain})
+                })
                 .collect();
             json!({"plan": p, "scan": rep, "ops_view": ops_view, "first_sync": first_sync, "direction": sess.config.direction})
         }
@@ -139,6 +145,20 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
         "resolve_conflict" => {
             appsync::resolve_conflict(&mut session(&r)?, &s(a, "conflict_id")?, side(&a["keep"])?)?;
             json!({"resolved": true})
+        }
+        // {"choices": [{"conflict_id": "...", "keep": "rekordbox"|"djay"}, ...]}
+        "resolve_conflicts" => {
+            let mut choices = Vec::new();
+            for c in a
+                .get("choices")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+            {
+                choices.push((s(&c, "conflict_id")?, side(&c["keep"])?));
+            }
+            appsync::resolve_conflicts(&mut session(&r)?, &choices)?;
+            json!({"resolved": choices.len()})
         }
         "switch" => {
             let secs = a

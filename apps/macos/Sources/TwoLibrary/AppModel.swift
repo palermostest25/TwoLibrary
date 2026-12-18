@@ -30,8 +30,6 @@ final class AppModel: ObservableObject {
     @Published var syncResult: SyncApplyReport?
     @Published var backups: [BackupEntry] = []
     @Published var diagnosticsCopied = false
-    /// Which app wins where both have different cues at the first sync.
-    @Published var initialWinner: String?
 
     private var agent: UnsafeMutableRawPointer?
     private var observers: [NSObjectProtocol] = []
@@ -91,10 +89,10 @@ final class AppModel: ObservableObject {
         if let c = await run("Loading settings…", { try Bridge.decode(Config.self, "config_get") }) { config = c }
     }
 
-    func setConfig(_ patch: [String: Any]) async {
+    func setConfig(_ patch: [String: Any], refreshStatus refresh: Bool = true) async {
         if let c = await run("Saving…", { try Bridge.decode(Config.self, "config_set", patch) }) { config = c }
         if let login = patch["start_at_login"] as? Bool { LoginItem.set(login) }
-        await refreshStatus()
+        if refresh { await refreshStatus() }
     }
 
     func chooseLibrary(_ key: String) {
@@ -210,15 +208,9 @@ final class AppModel: ObservableObject {
 
     // MARK: sync
 
-    func planSync(initialSource: String? = nil) async {
-        if let s = initialSource { initialWinner = s }
-        var args: [String: Any] = [:]
-        if let s = initialWinner {
-            args["initial_cues"] = s
-            args["initial_playlists"] = s
-        }
+    func planSync() async {
         syncResult = nil
-        syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan", args) })
+        syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan") })
         if let p = syncPlan { reflect(p) }
     }
 
@@ -226,9 +218,41 @@ final class AppModel: ObservableObject {
     /// (or the background agent's, before the Sync page has compared).
     var conflictCount: Int { syncPlan?.plan.conflicts.count ?? status.conflicts ?? 0 }
 
-    /// Forget the first-sync winner and compare again.
-    func clearInitialWinner() async {
-        initialWinner = nil
+    // Sync settings. Each is saved, then both libraries are compared again
+    // (the comparison also updates the status shown on Home).
+
+    var cueDirection: String { config?.direction ?? "both" }
+    var playlistDirection: String { config?.playlist_direction ?? cueDirection }
+
+    func setDirection(cues d: String) async {
+        // Playlists keep their own direction when cues change.
+        var patch: [String: Any] = ["direction": d]
+        if config?.playlist_direction == nil { patch["playlist_direction"] = playlistDirection }
+        await setConfig(patch, refreshStatus: false)
+        await planSync()
+    }
+
+    func setDirection(playlists d: String) async {
+        await setConfig(["playlist_direction": d], refreshStatus: false)
+        await planSync()
+    }
+
+    /// Where cues differ and were never synced: "ask", "rekordbox" or "djay".
+    var firstSyncCues: String { config?.initial_cues ?? "ask" }
+    /// Where playlists differ and were never synced: "ask", "rekordbox", "djay" or "merge".
+    var firstSyncPlaylists: String {
+        if let s = config?.initial_playlists { return s }
+        return config?.merge_playlists == true ? "merge" : "ask"
+    }
+
+    func setFirstSync(cues choice: String) async {
+        await setConfig(["initial_cues": choice == "ask" ? NSNull() : choice], refreshStatus: false)
+        await planSync()
+    }
+
+    func setFirstSync(playlists choice: String) async {
+        let side: Any = (choice == "rekordbox" || choice == "djay") ? choice : NSNull()
+        await setConfig(["initial_playlists": side, "merge_playlists": choice == "merge"], refreshStatus: false)
         await planSync()
     }
 
@@ -256,13 +280,8 @@ final class AppModel: ObservableObject {
         status = s
     }
 
-    func setDirection(_ d: String) async {
-        await setConfig(["direction": d])
-        await planSync()
-    }
-
     func setMatchByMetadata(_ on: Bool) async {
-        await setConfig(["match_by_metadata": on])
+        await setConfig(["match_by_metadata": on], refreshStatus: false)
         await planSync()
     }
 
@@ -291,7 +310,6 @@ final class AppModel: ObservableObject {
         if let r = await run("Writing changes (with backup)…", { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }) {
             syncResult = r
             syncPlan = nil
-            initialWinner = nil
             libraries = [:]
             await refreshStatus()
             await refreshBackups()
@@ -301,8 +319,17 @@ final class AppModel: ObservableObject {
     /// Keep one app's version of a cue or playlist changed in both apps.
     /// Nothing is written until the next sync.
     func resolve(_ id: String, keep: String) async {
-        _ = await run("Resolving…", { try Bridge.call("resolve_conflict", ["conflict_id": id, "keep": keep]) })
-        await planSync()
+        await resolve([id: keep])
+    }
+
+    /// Apply many choices at once (conflict id -> "rekordbox" or "djay"),
+    /// then compare again so the chosen versions show up as changes.
+    func resolve(_ choices: [String: String]) async {
+        guard !choices.isEmpty else { return }
+        let list = choices.map { ["conflict_id": $0.key, "keep": $0.value] }
+        if await run("Saving \(choices.count) decisions…", { try Bridge.call("resolve_conflicts", ["choices": list]) }) != nil {
+            await planSync()
+        }
     }
 
     func switchTo(_ side: String) {

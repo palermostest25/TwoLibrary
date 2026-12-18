@@ -18,7 +18,7 @@ use crate::matching::TrackMapping;
 use crate::model::{Availability, LibrarySnapshot, Playlist, PlaylistKind, Side};
 use crate::plan::{Action, Blocked, Conflict, CueChange, Direction, EntityRef, Op, Plan};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +122,27 @@ pub struct SyncOptions {
     pub excluded_playlists: BTreeSet<Uuid>,
     /// Create playlists that exist on one side only.
     pub create_missing_playlists: bool,
+    /// Direction for playlists; `None` uses `direction` (which then applies
+    /// to cues only when this is set).
+    #[serde(default)]
+    pub playlist_direction: Option<Direction>,
+    /// At initial reconciliation without a playlist source, combine the
+    /// entries of both apps instead of asking.
+    #[serde(default)]
+    pub merge_playlists: bool,
+    /// Per-conflict choices for initial-reconciliation conflicts, by
+    /// conflict id (see [`conflict_id`]).
+    #[serde(default)]
+    pub decisions: BTreeMap<String, Side>,
 }
+
+/// Id of a conflict: stable for the same entity and the same difference.
+pub fn conflict_id(entity: &EntityRef, description: &str) -> String {
+    crate::digest::json_digest(&(entity, description))[..12].to_string()
+}
+
+/// Name a playlist is given in an app that cannot hold its folders.
+pub const FOLDER_SEPARATOR: &str = " ▸ ";
 
 pub struct SyncInput<'a> {
     pub rekordbox: &'a LibrarySnapshot,
@@ -251,6 +271,9 @@ struct Ctx<'a> {
     track_native: BTreeMap<Side, HashMap<Uuid, String>>,
     pl_canon: BTreeMap<Side, HashMap<String, Uuid>>,
     pl_native: BTreeMap<Side, HashMap<Uuid, String>>,
+    /// Canonical tracks present in both libraries. Playlists are compared and
+    /// written over these; tracks one app lacks stay where they are.
+    shared: HashSet<Uuid>,
     plan: Plan,
     counter: usize,
 }
@@ -285,14 +308,69 @@ impl<'a> Ctx<'a> {
             entries: p
                 .entries
                 .iter()
-                .map(|e| {
-                    canon
-                        .get(&e.track_native_id)
-                        .map(|c| EntryRef::Track(*c))
-                        .unwrap_or(EntryRef::Unmapped(e.track_native_id.clone()))
-                })
+                .filter_map(|e| canon.get(&e.track_native_id))
+                .filter(|c| self.shared.contains(c))
+                .map(|c| EntryRef::Track(*c))
                 .collect(),
         }
+    }
+
+    /// Native entries for `target`: `want` (shared tracks) in order, with the
+    /// target's own tracks that the other app lacks kept where they were.
+    fn merge_native(&self, target: Side, want: &[EntryRef], cur: &Playlist) -> Vec<String> {
+        let canon = &self.track_canon[&target];
+        let native = &self.track_native[&target];
+        let mut kept: Vec<(usize, String)> = Vec::new();
+        let mut seen = 0;
+        for e in &cur.entries {
+            match canon.get(&e.track_native_id) {
+                Some(c) if self.shared.contains(c) => seen += 1,
+                _ => kept.push((seen, e.track_native_id.clone())),
+            }
+        }
+        let mut out = Vec::with_capacity(want.len() + kept.len());
+        let mut k = kept.iter().peekable();
+        for (i, w) in want.iter().enumerate() {
+            while let Some((_, n)) = k.next_if(|(pos, _)| *pos <= i) {
+                out.push(n.clone());
+            }
+            if let EntryRef::Track(c) = w {
+                if let Some(n) = native.get(c) {
+                    out.push(n.clone());
+                }
+            }
+        }
+        out.extend(k.map(|(_, n)| n.clone()));
+        out
+    }
+
+    /// The name a playlist from `from` should have in `target`: its folder
+    /// path when `target` holds it at the top level because the folders
+    /// could not be created there.
+    fn name_in(&self, target: Side, from: Side, p: &Playlist) -> String {
+        let flattened = match &p.parent_native_id {
+            None => false,
+            Some(parent) => self.pl_canon[&from]
+                .get(parent)
+                .is_none_or(|pc| !self.pl_native[&target].contains_key(pc)),
+        };
+        if flattened {
+            self.input
+                .snap(from)
+                .playlist_path(&p.native_id)
+                .join(FOLDER_SEPARATOR)
+        } else {
+            p.name.clone()
+        }
+    }
+
+    /// The user's choice for an initial conflict, if made.
+    fn decision(&self, entity: &EntityRef, description: &str) -> Option<Side> {
+        self.input
+            .options
+            .decisions
+            .get(&conflict_id(entity, description))
+            .copied()
     }
 
     /// Translate canonical entries to target native track ids.
@@ -333,7 +411,15 @@ impl<'a> Ctx<'a> {
         entity: EntityRef,
     ) {
         let from = target.other();
-        if !self.input.options.direction.allows_from(from) {
+        let direction = match entity {
+            EntityRef::Playlist { .. } | EntityRef::PlaylistEntries { .. } => self
+                .input
+                .options
+                .playlist_direction
+                .unwrap_or(self.input.options.direction),
+            _ => self.input.options.direction,
+        };
+        if !direction.allows_from(from) {
             self.plan.held.push(Blocked {
                 entity,
                 target,
@@ -410,7 +496,10 @@ impl<'a> Ctx<'a> {
         dj: serde_json::Value,
         initial: bool,
     ) {
-        let id = crate::digest::json_digest(&(&entity, &description))[..12].to_string();
+        let id = conflict_id(&entity, &description);
+        let label = self.label(&entity);
+        let rekordbox_text = describe_value(&entity, &rb);
+        let djay_text = describe_value(&entity, &dj);
         self.plan.conflicts.push(Conflict {
             conflict_id: id,
             entity,
@@ -419,7 +508,43 @@ impl<'a> Ctx<'a> {
             rekordbox: rb,
             djay: dj,
             initial,
+            label,
+            rekordbox_text,
+            djay_text,
         });
+    }
+
+    /// What a person would call the thing in conflict.
+    fn label(&self, entity: &EntityRef) -> String {
+        let track = |c: &Uuid| -> String {
+            for s in Side::BOTH {
+                if let Some(t) = self.track_native[&s]
+                    .get(c)
+                    .and_then(|n| self.input.snap(s).tracks.get(n))
+                {
+                    let title = t.title.clone().unwrap_or_else(|| "Untitled".into());
+                    return match &t.artist {
+                        Some(a) if !a.is_empty() => format!("{a} – {title}"),
+                        _ => title,
+                    };
+                }
+            }
+            "Unknown track".into()
+        };
+        let playlist = |c: &Uuid| -> String {
+            for s in Side::BOTH {
+                if let Some(n) = self.pl_native[&s].get(c) {
+                    return self.input.snap(s).playlist_path(n).join(" / ");
+                }
+            }
+            "Unknown playlist".into()
+        };
+        match entity {
+            EntityRef::TrackCue { track: t, slot } => format!("{} · {slot}", track(t)),
+            EntityRef::Track { track: t } => track(t),
+            EntityRef::Playlist { playlist: p } => playlist(p),
+            EntityRef::PlaylistEntries { playlist: p } => format!("{} · tracks", playlist(p)),
+        }
     }
 }
 
@@ -467,6 +592,12 @@ pub fn plan_sync(input: &SyncInput) -> Plan {
         track_native: BTreeMap::new(),
         pl_canon: BTreeMap::new(),
         pl_native: BTreeMap::new(),
+        shared: input
+            .tracks
+            .iter()
+            .filter(|m| m.rekordbox.is_some() && m.djay.is_some())
+            .map(|m| m.canonical_id)
+            .collect(),
         plan: Plan {
             plan_id: String::new(),
             direction: input.options.direction,
@@ -596,8 +727,11 @@ fn plan_cues(ctx: &mut Ctx) {
                     let rch = r != br.get(k);
                     let dch = d != bd.get(k);
                     // A cue disappearing from an incomplete snapshot is unknown, not deleted.
-                    let r_del_unknown = rch && r.is_none() && input.rekordbox.availability != Availability::Complete;
-                    let d_del_unknown = dch && d.is_none() && input.djay.availability != Availability::Complete;
+                    let r_del_unknown = rch
+                        && r.is_none()
+                        && input.rekordbox.availability != Availability::Complete;
+                    let d_del_unknown =
+                        dch && d.is_none() && input.djay.availability != Availability::Complete;
                     if r_del_unknown || d_del_unknown {
                         continue;
                     }
@@ -616,10 +750,18 @@ fn plan_cues(ctx: &mut Ctx) {
                         (true, true) => {
                             if !equiv(r, d) {
                                 let what = match (r, d) {
-                                    (None, Some(_)) | (Some(_), None) => "deleted on one side and edited on the other",
+                                    (None, Some(_)) | (Some(_), None) => {
+                                        "deleted on one side and edited on the other"
+                                    }
                                     _ => "edited differently in both apps",
                                 };
-                                ctx.conflict(entity, format!("{k} {what}"), js(&br.get(k)), js(&r), js(&d));
+                                ctx.conflict(
+                                    entity,
+                                    format!("{k} {what}"),
+                                    js(&br.get(k)),
+                                    js(&r),
+                                    js(&d),
+                                );
                             }
                         }
                     }
@@ -627,16 +769,18 @@ fn plan_cues(ctx: &mut Ctx) {
                 _ => match (r, d) {
                     (Some(_), None) => push(Side::Djay, k, None, r),
                     (None, Some(_)) => push(Side::Rekordbox, k, None, d),
-                    (Some(x), Some(y)) if !x.equivalent(y, CROSS_APP_TOLERANCE_US) => match input.options.initial_source_cues {
-                        Some(Side::Rekordbox) => push(Side::Djay, k, d, r),
-                        Some(Side::Djay) => push(Side::Rekordbox, k, r, d),
-                        None => ctx.initial_conflict(
-                            entity,
-                            format!("{k} differs between the apps (initial reconciliation; choose a source)"),
-                            js(&r),
-                            js(&d),
-                        ),
-                    },
+                    (Some(x), Some(y)) if !x.equivalent(y, CROSS_APP_TOLERANCE_US) => {
+                        let desc = format!("{k} differs between the apps (initial reconciliation; choose a source)");
+                        match input
+                            .options
+                            .initial_source_cues
+                            .or_else(|| ctx.decision(&entity, &desc))
+                        {
+                            Some(Side::Rekordbox) => push(Side::Djay, k, d, r),
+                            Some(Side::Djay) => push(Side::Rekordbox, k, r, d),
+                            None => ctx.initial_conflict(entity, desc, js(&r), js(&d)),
+                        }
+                    }
                     _ => {}
                 },
             }
@@ -726,6 +870,7 @@ fn plan_playlists(ctx: &mut Ctx) {
     };
     order.sort_by_key(|m| depth(m));
     let mut created: HashMap<(Side, Uuid), String> = HashMap::new();
+    let mut flattened_folders = 0usize;
 
     for m in order {
         let c = m.canonical_id;
@@ -743,7 +888,12 @@ fn plan_playlists(ctx: &mut Ctx) {
         {
             continue; // smart playlists are read-only
         }
-        let base = input.baseline.playlists.get(&c);
+        // Older baselines may list tracks one app lacks; compare shared ones.
+        let base_owned = input.baseline.playlists.get(&c).map(|b| PlaylistBaseline {
+            rekordbox: b.rekordbox.as_ref().map(|s| shared_state(s, &ctx.shared)),
+            djay: b.djay.as_ref().map(|s| shared_state(s, &ctx.shared)),
+        });
+        let base = base_owned.as_ref();
         match (rp, dp) {
             (Some(r), Some(d)) => {
                 if !r.is_writable() || !d.is_writable() {
@@ -823,6 +973,12 @@ fn plan_playlists(ctx: &mut Ctx) {
                         );
                     }
                 } else if input.options.create_missing_playlists && one.is_writable() {
+                    let can_folder = ctx.caps(missing).contains(&Capability::CreateFolder);
+                    if one.kind == PlaylistKind::Folder && !can_folder {
+                        // Its playlists go to the top level, named with the path.
+                        flattened_folders += 1;
+                        continue;
+                    }
                     let parent_native = match &state.parent {
                         ParentRef::Root => Ok(None),
                         ParentRef::Playlist(pc) => ctx.pl_native[&missing]
@@ -838,6 +994,8 @@ fn plan_playlists(ctx: &mut Ctx) {
                         }
                         _ => None,
                     };
+                    let flatten = parent_native.is_err() && parent_created.is_none() && !can_folder;
+                    let parent_native = if flatten { Ok(None) } else { parent_native };
                     if parent_native.is_err() && parent_created.is_none() {
                         ctx.plan.blocked.push(Blocked {
                             entity,
@@ -848,6 +1006,7 @@ fn plan_playlists(ctx: &mut Ctx) {
                         });
                         continue;
                     }
+                    let skipped = one.entries.len() - state.entries.len();
                     let entries = match ctx.entries_to_native(missing, &state.entries) {
                         Ok(e) => e,
                         Err(n) => {
@@ -880,11 +1039,24 @@ fn plan_playlists(ctx: &mut Ctx) {
                         Action::CreatePlaylist {
                             canonical: c,
                             parent_native_id: parent_native.ok().flatten(),
-                            name: one.name.clone(),
+                            name: if flatten {
+                                input.snap(have).playlist_path(&one.native_id).join(FOLDER_SEPARATOR)
+                            } else {
+                                one.name.clone()
+                            },
                             kind: one.kind,
                             entries,
                         },
-                        format!("exists only in {}", have.display_name()),
+                        if skipped > 0 {
+                            format!(
+                                "exists only in {}; {skipped} of its {} tracks are not in {} and are left out",
+                                have.display_name(),
+                                one.entries.len(),
+                                missing.display_name()
+                            )
+                        } else {
+                            format!("exists only in {}", have.display_name())
+                        },
                         entity,
                     );
                     if ctx.plan.ops.len() > before {
@@ -898,6 +1070,11 @@ fn plan_playlists(ctx: &mut Ctx) {
             }
             (None, None) => {}
         }
+    }
+    if flattened_folders > 0 {
+        ctx.plan.notes.push(format!(
+            "{flattened_folders} folders cannot be created in the other app yet; their playlists are created at the top level, named with the folder path (\"Folder{FOLDER_SEPARATOR}Playlist\")"
+        ));
     }
 }
 
@@ -920,11 +1097,16 @@ fn plan_pair(
     };
     let initial = br.is_none();
     let src = ctx.input.options.initial_source_playlists;
+    let initial_name_desc = format!("named differently: {:?} vs {:?}", rs.name, ds.name);
 
-    // Name
-    if rs.name != ds.name {
+    // Name. A playlist held at the top level of an app that cannot hold its
+    // folders carries the folder path in its name; that is the same name.
+    let same_name = rs.name == ds.name
+        || ds.name == ctx.name_in(Side::Djay, Side::Rekordbox, r)
+        || rs.name == ctx.name_in(Side::Rekordbox, Side::Djay, d);
+    if !same_name {
         let decision = if initial {
-            src
+            src.or_else(|| ctx.decision(&entity, &initial_name_desc))
         } else {
             match (rs.name != br.unwrap().name, ds.name != bd.unwrap().name) {
                 (true, false) => Some(Side::Rekordbox),
@@ -932,6 +1114,9 @@ fn plan_pair(
                 _ => None,
             }
         };
+        // Different since before the last sync (e.g. a folder path added
+        // where folders cannot be created) and changed by neither: nothing to do.
+        let unchanged = !initial && rs.name == br.unwrap().name && ds.name == bd.unwrap().name;
         match decision {
             Some(from) => {
                 let (fp, tp) = if from == Side::Rekordbox {
@@ -939,6 +1124,7 @@ fn plan_pair(
                 } else {
                     (d, r)
                 };
+                let desired = ctx.name_in(from.other(), from, fp);
                 ctx.push_op(
                     from.other(),
                     vec![Capability::RenamePlaylist],
@@ -946,15 +1132,16 @@ fn plan_pair(
                         playlist_native_id: tp.native_id.clone(),
                         canonical: c,
                         expected: tp.name.clone(),
-                        desired: fp.name.clone(),
+                        desired,
                     },
                     format!("renamed in {}", from.display_name()),
                     entity.clone(),
                 );
             }
+            None if unchanged => {}
             None if initial => ctx.initial_conflict(
                 entity.clone(),
-                format!("named differently: {:?} vs {:?}", rs.name, ds.name),
+                initial_name_desc.clone(),
                 js(&rs.name),
                 js(&ds.name),
             ),
@@ -969,7 +1156,7 @@ fn plan_pair(
     }
 
     // Parent (move)
-    if rs.parent != ds.parent && !initial {
+    if rs.parent != ds.parent && !initial && !same_name_flattened(ctx, r, d) {
         let decision = match (
             rs.parent != br.unwrap().parent,
             ds.parent != bd.unwrap().parent,
@@ -978,7 +1165,9 @@ fn plan_pair(
             (false, true) => Some(Side::Djay),
             _ => None,
         };
+        let unchanged = rs.parent == br.unwrap().parent && ds.parent == bd.unwrap().parent;
         match decision {
+            None if unchanged => {}
             Some(from) => {
                 let to = from.other();
                 let (fs, tp) = if from == Side::Rekordbox {
@@ -1023,13 +1212,16 @@ fn plan_pair(
         return;
     }
     let eentity = EntityRef::PlaylistEntries { playlist: c };
+    let initial_entries_desc =
+        "entries differ between the apps (initial reconciliation; choose a source)";
     let merged: Result<Vec<EntryRef>, String> = if initial {
-        match src {
+        match src.or_else(|| ctx.decision(&eentity, initial_entries_desc)) {
             Some(Side::Rekordbox) => Ok(rs.entries.clone()),
             Some(Side::Djay) => Ok(ds.entries.clone()),
-            None => Err(
-                "entries differ between the apps (initial reconciliation; choose a source)".into(),
-            ),
+            None if ctx.input.options.merge_playlists => {
+                Ok(union_entries(&rs.entries, &ds.entries))
+            }
+            None => Err(initial_entries_desc.into()),
         }
     } else {
         let (br, bd) = (br.unwrap(), bd.unwrap());
@@ -1068,8 +1260,9 @@ fn plan_pair(
                 if cur_state.entries == want {
                     continue;
                 }
-                match ctx.entries_to_native(target, &want) {
-                    Ok(desired) => {
+                {
+                    {
+                        let desired = ctx.merge_native(target, &want, cur);
                         let expected = cur
                             .entries
                             .iter()
@@ -1088,16 +1281,6 @@ fn plan_pair(
                             eentity.clone(),
                         );
                     }
-                    Err(n) => ctx.plan.blocked.push(Blocked {
-                        entity: eentity.clone(),
-                        target,
-                        reason: format!(
-                            "{n} entries refer to tracks that are not in {} (import them first)",
-                            target.display_name()
-                        ),
-                        missing: vec![],
-                        summary: format!("update entries of {:?}", cur.name),
-                    }),
                 }
             }
         }
@@ -1221,6 +1404,20 @@ pub fn advance_baseline(
                 .collect();
             (t, p)
         };
+    let created: BTreeSet<Uuid> = plan
+        .ops
+        .iter()
+        .filter(|o| !failed_ops.contains(&o.op_id))
+        .filter_map(|o| match &o.action {
+            Action::CreatePlaylist { canonical, .. } => Some(*canonical),
+            _ => None,
+        })
+        .collect();
+    let shared: HashSet<Uuid> = tracks
+        .iter()
+        .filter(|m| m.rekordbox.is_some() && m.djay.is_some())
+        .map(|m| m.canonical_id)
+        .collect();
     let (rt, rpm) = canon(Side::Rekordbox, rb_after);
     let (dt, dpm) = canon(Side::Djay, dj_after);
     let proj =
@@ -1237,11 +1434,9 @@ pub fn advance_baseline(
             entries: p
                 .entries
                 .iter()
-                .map(|e| {
-                    t.get(&e.track_native_id)
-                        .map(|c| EntryRef::Track(*c))
-                        .unwrap_or(EntryRef::Unmapped(e.track_native_id.clone()))
-                })
+                .filter_map(|e| t.get(&e.track_native_id))
+                .filter(|c| shared.contains(c))
+                .map(|c| EntryRef::Track(*c))
                 .collect(),
         };
     for m in playlists {
@@ -1281,6 +1476,7 @@ pub fn advance_baseline(
         // initial reconciliation (unresolved).
         if let (Some(x), Some(y)) = (&r, &d) {
             if !old.playlists.contains_key(&m.canonical_id)
+                && !created.contains(&m.canonical_id)
                 && (x.entries != y.entries || x.name != y.name)
             {
                 continue;
@@ -1307,4 +1503,97 @@ pub fn record_created(
     if let Some(m) = playlists.iter_mut().find(|m| m.canonical_id == canonical) {
         m.set_native(side, Some(native_id));
     }
+}
+
+/// A playlist state reduced to the tracks both apps have.
+fn shared_state(s: &PlaylistState, shared: &HashSet<Uuid>) -> PlaylistState {
+    PlaylistState {
+        entries: s
+            .entries
+            .iter()
+            .filter(|e| matches!(e, EntryRef::Track(c) if shared.contains(c)))
+            .cloned()
+            .collect(),
+        ..s.clone()
+    }
+}
+
+/// rekordbox's order, then djay's tracks that rekordbox lacks, in djay's
+/// order. A track listed twice stays twice if either app lists it twice.
+fn union_entries(a: &[EntryRef], b: &[EntryRef]) -> Vec<EntryRef> {
+    let mut count: BTreeMap<&EntryRef, usize> = BTreeMap::new();
+    for e in a {
+        *count.entry(e).or_default() += 1;
+    }
+    let mut out = a.to_vec();
+    for e in b {
+        match count.get_mut(e) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => out.push(e.clone()),
+        }
+    }
+    out
+}
+
+/// One side's value in a conflict, as a person reads it.
+fn describe_value(entity: &EntityRef, v: &serde_json::Value) -> String {
+    if v.is_null() {
+        return match entity {
+            EntityRef::TrackCue { .. } => "no cue".into(),
+            _ => "not there".into(),
+        };
+    }
+    match entity {
+        EntityRef::TrackCue { .. } => match serde_json::from_value::<Cue>(v.clone()) {
+            Ok(c) => describe_cue(&c),
+            Err(_) => v.to_string(),
+        },
+        EntityRef::PlaylistEntries { .. } => match v.as_array() {
+            Some(a) if a.len() == 1 => "1 track".into(),
+            Some(a) => format!("{} tracks", a.len()),
+            None => v.to_string(),
+        },
+        _ => match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        },
+    }
+}
+
+fn clock(us: i64) -> String {
+    let ms = us.max(0) / 1000;
+    format!(
+        "{}:{:02}.{}",
+        ms / 60_000,
+        (ms / 1000) % 60,
+        (ms % 1000) / 100
+    )
+}
+
+/// "1:23.4, loop 8.0 s, “Drop”".
+pub fn describe_cue(c: &Cue) -> String {
+    let mut s = clock(c.start_us);
+    if let Some(e) = c.end_us.filter(|_| c.kind.is_loop()) {
+        s.push_str(&format!(
+            ", loop {:.1} s",
+            (e - c.start_us) as f64 / 1_000_000.0
+        ));
+    }
+    if let Some(l) = c.label.as_deref().filter(|l| !l.is_empty()) {
+        s.push_str(&format!(", \u{201c}{l}\u{201d}"));
+    }
+    s
+}
+
+/// One side holds the playlist at the top level, named with the other side's
+/// folder path, because folders cannot be created there.
+fn same_name_flattened(ctx: &Ctx, r: &Playlist, d: &Playlist) -> bool {
+    (d.parent_native_id.is_none()
+        && r.parent_native_id.is_some()
+        && d.name != r.name
+        && d.name == ctx.name_in(Side::Djay, Side::Rekordbox, r))
+        || (r.parent_native_id.is_none()
+            && d.parent_native_id.is_some()
+            && r.name != d.name
+            && r.name == ctx.name_in(Side::Rekordbox, Side::Djay, d))
 }

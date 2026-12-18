@@ -437,6 +437,10 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
 
 /// Scan and compute a plan. The plan is stored and can be applied later by id.
 pub fn plan(sess: &mut Session, options: SyncOptions) -> Result<(Plan, ScanReport)> {
+    let mut options = options;
+    if options.decisions.is_empty() {
+        options.decisions = initial_decisions(sess)?;
+    }
     let s = scan(sess)?;
     let baseline = sess.store.baseline()?;
     let caps: BTreeMap<Side, CapabilitySet> = [
@@ -665,48 +669,120 @@ pub fn export_xml(sess: &Session, from: Side, out: &Path) -> Result<usize> {
     Ok(lib.tracks.len())
 }
 
-/// Resolve a stored conflict by keeping one app's version. The entity's
-/// baseline is rebased so that the next plan sees the kept side as the
-/// changed one and propagates it; nothing is written to a vendor database
-/// here. Initial-reconciliation differences are resolved by choosing an
-/// initial source when planning instead.
+const DECISIONS: &str = "initial_decisions";
+
+/// Choices made one by one for differences found at the first comparison.
+fn initial_decisions(sess: &Session) -> Result<BTreeMap<String, Side>> {
+    Ok(sess.store.get_setting(DECISIONS)?.unwrap_or_default())
+}
+
+/// Resolve a stored conflict by keeping one app's version.
 pub fn resolve_conflict(sess: &mut Session, conflict_id: &str, keep: Side) -> Result<()> {
-    use twolibrary_core::plan::EntityRef;
-    let c = sess
+    resolve_conflicts(sess, &[(conflict_id.to_string(), keep)])
+}
+
+/// Resolve stored conflicts, each by keeping one app's version. Nothing is
+/// written to a vendor database here; the next plan carries the choice out.
+///
+/// * First-comparison differences (`initial`) are remembered as decisions
+///   that the planner applies like an initial source for that one entity.
+/// * Later conflicts rebase the entity's baseline so that the next plan sees
+///   the kept side as the changed one and propagates it.
+pub fn resolve_conflicts(sess: &mut Session, choices: &[(String, Side)]) -> Result<()> {
+    let open: BTreeMap<String, twolibrary_state::StoredConflict> = sess
         .store
         .open_conflicts()?
         .into_iter()
-        .find(|c| c.conflict.conflict_id == conflict_id)
-        .ok_or_else(|| AppError::Blocked(format!("no open conflict {conflict_id}")))?;
+        .map(|c| (c.conflict.conflict_id.clone(), c))
+        .collect();
+    for (id, _) in choices {
+        if !open.contains_key(id) {
+            return Err(AppError::Blocked(format!("no open conflict {id}")));
+        }
+    }
+    let mut decisions = initial_decisions(sess)?;
+    let later: Vec<(&twolibrary_state::StoredConflict, Side)> = choices
+        .iter()
+        .filter_map(|(id, keep)| {
+            let c = &open[id];
+            if c.conflict.initial {
+                decisions.insert(id.clone(), *keep);
+                None
+            } else {
+                Some((c, *keep))
+            }
+        })
+        .collect();
+    sess.store.set_setting(DECISIONS, &decisions)?;
+    if !later.is_empty() {
+        let rb = sess.read_side(Side::Rekordbox)?;
+        let dj = sess.read_side(Side::Djay)?;
+        let tracks = sess.store.track_mappings()?;
+        let mut playlists = sess.store.playlist_mappings()?;
+        let mut base = sess.store.baseline()?;
+        let empty = Plan {
+            plan_id: String::new(),
+            direction: Default::default(),
+            source_revisions: Default::default(),
+            ops: vec![],
+            conflicts: vec![],
+            blocked: vec![],
+            held: vec![],
+            notes: vec![],
+        };
+        let fresh = advance_baseline(
+            &base,
+            &tracks,
+            &playlists,
+            &rb,
+            &dj,
+            &empty,
+            &BTreeSet::new(),
+        );
+        for (c, keep) in &later {
+            rebase(
+                &c.conflict.entity,
+                *keep,
+                &rb,
+                &dj,
+                &tracks,
+                &mut playlists,
+                &mut base,
+                &fresh,
+            )?;
+        }
+        sess.store.save_playlist_mappings(&playlists)?;
+        sess.store.save_baseline(&base)?;
+    }
+    for (id, keep) in choices {
+        sess.store
+            .resolve_conflict(id, &format!("keep {}", keep.as_str()))?;
+        sess.store.journal(
+            "conflict.resolved",
+            &serde_json::json!({"conflict": id, "keep": keep.as_str()}),
+        )?;
+    }
+    Ok(())
+}
+
+/// Rebase one entity's baseline so that `keep`'s current version wins.
+#[allow(clippy::too_many_arguments)]
+fn rebase(
+    entity: &twolibrary_core::plan::EntityRef,
+    keep: Side,
+    rb: &twolibrary_core::model::LibrarySnapshot,
+    dj: &twolibrary_core::model::LibrarySnapshot,
+    tracks: &[twolibrary_core::matching::TrackMapping],
+    playlists: &mut [twolibrary_core::sync::PlaylistMapping],
+    base: &mut twolibrary_core::sync::Baseline,
+    fresh: &twolibrary_core::sync::Baseline,
+) -> Result<()> {
+    use twolibrary_core::plan::EntityRef;
     let other = keep.other();
-    let rb = sess.read_side(Side::Rekordbox)?;
-    let dj = sess.read_side(Side::Djay)?;
-    let tracks = sess.store.track_mappings()?;
-    let mut playlists = sess.store.playlist_mappings()?;
-    let mut base = sess.store.baseline()?;
-    let empty = Plan {
-        plan_id: String::new(),
-        direction: Default::default(),
-        source_revisions: Default::default(),
-        ops: vec![],
-        conflicts: vec![],
-        blocked: vec![],
-        held: vec![],
-        notes: vec![],
-    };
-    let fresh = advance_baseline(
-        &base,
-        &tracks,
-        &playlists,
-        &rb,
-        &dj,
-        &empty,
-        &BTreeSet::new(),
-    );
     let initial = || {
         AppError::Blocked("this difference predates the first sync; plan with --initial-cues/--initial-playlists to choose a source".into())
     };
-    match &c.conflict.entity {
+    match entity {
         EntityRef::TrackCue { track, slot } => {
             let b = base.cues.get_mut(track).ok_or_else(initial)?;
             let m = tracks
@@ -714,9 +790,9 @@ pub fn resolve_conflict(sess: &mut Session, conflict_id: &str, keep: Side) -> Re
                 .find(|m| m.canonical_id == *track)
                 .ok_or_else(|| AppError::Blocked("track mapping missing".into()))?;
             let (osnap, oid) = if other == Side::Rekordbox {
-                (&rb, m.rekordbox.as_ref())
+                (rb, m.rekordbox.as_ref())
             } else {
-                (&dj, m.djay.as_ref())
+                (dj, m.djay.as_ref())
             };
             let ocur = oid
                 .and_then(|id| osnap.cues.get(id))
@@ -739,7 +815,7 @@ pub fn resolve_conflict(sess: &mut Session, conflict_id: &str, keep: Side) -> Re
                 .iter_mut()
                 .find(|m| m.canonical_id == *playlist)
                 .ok_or_else(|| AppError::Blocked("playlist mapping missing".into()))?;
-            let osnap = if other == Side::Rekordbox { &rb } else { &dj };
+            let osnap = if other == Side::Rekordbox { rb } else { dj };
             let other_exists = m
                 .native(other)
                 .is_some_and(|id| osnap.playlists.contains_key(id));
@@ -774,13 +850,5 @@ pub fn resolve_conflict(sess: &mut Session, conflict_id: &str, keep: Side) -> Re
             ))
         }
     }
-    sess.store.save_playlist_mappings(&playlists)?;
-    sess.store.save_baseline(&base)?;
-    sess.store
-        .resolve_conflict(conflict_id, &format!("keep {}", keep.as_str()))?;
-    sess.store.journal(
-        "conflict.resolved",
-        &serde_json::json!({"conflict": conflict_id, "keep": keep.as_str()}),
-    )?;
     Ok(())
 }

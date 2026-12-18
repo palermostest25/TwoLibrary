@@ -62,7 +62,21 @@ pub struct Config {
     pub djay_db: Option<PathBuf>,
     /// Sync automatically after an app quits (only validated capabilities).
     pub auto_sync: bool,
+    /// Direction for cues and loops (and for playlists unless
+    /// `playlist_direction` is set).
     pub direction: Direction,
+    /// Direction for playlists; `None` follows `direction`.
+    #[serde(default)]
+    pub playlist_direction: Option<Direction>,
+    /// Which app wins where cues differ and were never synced (both ways).
+    #[serde(default)]
+    pub initial_cues: Option<Side>,
+    /// Which app wins where playlists differ and were never synced.
+    #[serde(default)]
+    pub initial_playlists: Option<Side>,
+    /// With no playlist winner: combine both apps' tracks instead of asking.
+    #[serde(default)]
+    pub merge_playlists: bool,
     pub excluded_playlists: BTreeSet<Uuid>,
     pub create_missing_playlists: bool,
     pub performance_lock: bool,
@@ -107,19 +121,28 @@ impl Config {
     pub fn save(&self, store: &Store) -> Result<()> {
         Ok(store.set_setting("config", self)?)
     }
+    pub fn playlist_direction(&self) -> Direction {
+        self.playlist_direction.unwrap_or(self.direction)
+    }
+
     pub fn sync_options(&self) -> SyncOptions {
         // One-way sync: the source app wins the first comparison too.
-        let source = match self.direction {
+        let source = |d: Direction| match d {
             Direction::RekordboxToDjay => Some(Side::Rekordbox),
             Direction::DjayToRekordbox => Some(Side::Djay),
             Direction::Both => None,
         };
+        let pdir = self.playlist_direction();
+        let playlist_source = source(pdir).or(self.initial_playlists);
         SyncOptions {
             direction: self.direction,
-            initial_source_cues: source,
-            initial_source_playlists: source,
+            initial_source_cues: source(self.direction).or(self.initial_cues),
+            initial_source_playlists: playlist_source,
             excluded_playlists: self.excluded_playlists.clone(),
             create_missing_playlists: self.create_missing_playlists,
+            playlist_direction: Some(pdir),
+            merge_playlists: playlist_source.is_none() && self.merge_playlists,
+            decisions: Default::default(),
         }
     }
     pub fn rekordbox_db_or_err(&self) -> Result<&Path> {

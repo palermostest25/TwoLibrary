@@ -439,26 +439,214 @@ fn delete_vs_edit_playlist_conflicts() {
     assert!(p.ops.is_empty());
 }
 
+fn track(id: &str) -> Track {
+    Track {
+        native_id: id.into(),
+        ..Default::default()
+    }
+}
+
+fn entries(p: &Playlist) -> Vec<&str> {
+    p.entries
+        .iter()
+        .map(|e| e.track_native_id.as_str())
+        .collect()
+}
+
+fn no_folders() -> BTreeMap<Side, CapabilitySet> {
+    Side::BOTH
+        .iter()
+        .map(|s| {
+            (
+                *s,
+                Capability::ALL
+                    .iter()
+                    .copied()
+                    .filter(|c| *c != Capability::CreateFolder)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn creating() -> SyncOptions {
+    SyncOptions {
+        create_missing_playlists: true,
+        ..Default::default()
+    }
+}
+
 #[test]
-fn unmapped_tracks_block_playlist_update() {
+fn tracks_one_app_lacks_do_not_block_a_playlist() {
     let mut w = World::new(1);
-    w.rb.tracks.insert(
-        "rx".into(),
-        Track {
-            native_id: "rx".into(),
-            ..Default::default()
-        },
-    );
+    w.rb.tracks.insert("rx".into(), track("rx"));
     w.rb.playlists.insert("P1".into(), pl("P1", "A", &["r0"]));
     w.dj.playlists.insert("Q1".into(), pl("Q1", "A", &["d0"]));
     w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
     let p = w.plan(all_caps(), SyncOptions::default());
     w.apply_and_advance(&p);
+    // A track djay does not have: nothing to write, nothing blocked.
     w.rb.playlists
         .insert("P1".into(), pl("P1", "A", &["r0", "rx"]));
     let p = w.plan(all_caps(), SyncOptions::default());
-    assert!(p.ops.is_empty());
-    assert_eq!(p.blocked.len(), 1);
+    assert!(p.ops.is_empty(), "{p:#?}");
+    assert!(p.blocked.is_empty(), "{p:#?}");
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+}
+
+#[test]
+fn shared_change_keeps_the_targets_own_tracks() {
+    let mut w = World::new(2);
+    w.dj.tracks.insert("dy".into(), track("dy"));
+    w.rb.playlists.insert("P1".into(), pl("P1", "A", &["r0"]));
+    w.dj.playlists
+        .insert("Q1".into(), pl("Q1", "A", &["d0", "dy"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), SyncOptions::default());
+    assert!(p.is_noop(), "only djay's own track differs: {p:#?}");
+    w.apply_and_advance(&p);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "A", &["r0", "r1"]));
+    let p = w.plan(all_caps(), SyncOptions::default());
+    assert_eq!(p.ops.len(), 1, "{p:#?}");
+    w.apply_and_advance(&p);
+    assert_eq!(entries(&w.dj.playlists["Q1"]), ["d0", "dy", "d1"]);
+    assert!(w.plan(all_caps(), SyncOptions::default()).is_noop());
+}
+
+#[test]
+fn playlist_is_created_with_the_tracks_the_other_app_has() {
+    let mut w = World::new(2);
+    w.rb.tracks.insert("rx".into(), track("rx"));
+    w.dj.playlists.insert("Q0".into(), pl("Q0", "Other", &[]));
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Set", &["r0", "rx", "r1"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), creating());
+    let create = p
+        .ops
+        .iter()
+        .find_map(|o| match &o.action {
+            Action::CreatePlaylist { name, entries, .. } => {
+                Some((name.clone(), entries.clone(), o.reason.clone()))
+            }
+            _ => None,
+        })
+        .expect("a create op");
+    assert_eq!(create.0, "Set");
+    assert_eq!(create.1, ["d0", "d1"]);
+    assert!(create.2.contains("1 of its 3 tracks"), "{}", create.2);
+    assert!(p.blocked.is_empty(), "{p:#?}");
+}
+
+#[test]
+fn playlists_in_folders_are_flattened_where_folders_cannot_be_made() {
+    let mut w = World::new(1);
+    let mut folder = pl("F", "House", &[]);
+    folder.kind = PlaylistKind::Folder;
+    let mut child = pl("P1", "Deep", &["r0"]);
+    child.parent_native_id = Some("F".into());
+    w.rb.playlists.insert("F".into(), folder);
+    w.rb.playlists.insert("P1".into(), child);
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(no_folders(), creating());
+    assert!(p.blocked.is_empty(), "{p:#?}");
+    let names: Vec<String> = p
+        .ops
+        .iter()
+        .filter_map(|o| match &o.action {
+            Action::CreatePlaylist {
+                name,
+                parent_native_id,
+                ..
+            } => {
+                assert!(parent_native_id.is_none());
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, [format!("House{FOLDER_SEPARATOR}Deep")]);
+    w.apply_and_advance(&p);
+    // Stable afterwards: the different name and parent are not conflicts.
+    let p = w.plan(no_folders(), creating());
+    assert!(p.conflicts.is_empty() && p.ops.is_empty(), "{p:#?}");
+    // A rename in rekordbox keeps the folder path in djay.
+    w.rb.playlists.get_mut("P1").unwrap().name = "Deeper".into();
+    let p = w.plan(no_folders(), creating());
+    let renamed = p.ops.iter().find_map(|o| match &o.action {
+        Action::RenamePlaylist { desired, .. } => Some(desired.clone()),
+        _ => None,
+    });
+    assert_eq!(renamed, Some(format!("House{FOLDER_SEPARATOR}Deeper")));
+}
+
+#[test]
+fn cues_and_playlists_have_their_own_direction() {
+    let mut w = World::new(1);
+    w.rb.cues.insert("r0".into(), vec![hot(0, 1000)]);
+    w.dj.cues.insert("d0".into(), vec![hot(0, 1000)]);
+    w.rb.playlists.insert("P1".into(), pl("P1", "A", &[]));
+    w.dj.playlists.insert("Q1".into(), pl("Q1", "A", &[]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), SyncOptions::default());
+    w.apply_and_advance(&p);
+    w.rb.cues.insert("r0".into(), vec![hot(0, 2000)]);
+    w.rb.playlists.insert("P1".into(), pl("P1", "A", &["r0"]));
+    let opts = SyncOptions {
+        direction: Direction::DjayToRekordbox,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts);
+    assert_eq!(p.ops.len(), 1, "{p:#?}");
+    assert!(matches!(p.ops[0].action, Action::SetPlaylistEntries { .. }));
+    assert_eq!(p.held.len(), 1, "the rekordbox cue change is held: {p:#?}");
+}
+
+#[test]
+fn first_sync_conflicts_can_be_decided_one_by_one() {
+    let mut w = World::new(2);
+    w.rb.cues.insert("r0".into(), vec![hot(0, 1000)]);
+    w.dj.cues.insert("d0".into(), vec![hot(0, 9000)]);
+    w.rb.cues.insert("r1".into(), vec![hot(0, 1000)]);
+    w.dj.cues.insert("d1".into(), vec![hot(0, 9000)]);
+    let p = w.plan(all_caps(), SyncOptions::default());
+    assert_eq!(p.conflicts.len(), 2);
+    assert!(p.conflicts.iter().all(|c| c.initial && !c.label.is_empty()));
+    assert_eq!(p.conflicts[0].rekordbox_text, "0:01.0");
+    assert_eq!(p.conflicts[0].djay_text, "0:09.0");
+    let id = p.conflicts[0].conflict_id.clone();
+    let opts = SyncOptions {
+        decisions: [(id, Side::Djay)].into(),
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts);
+    assert_eq!(p.conflicts.len(), 1, "the other one still waits");
+    assert_eq!(p.ops.len(), 1);
+    assert_eq!(p.ops[0].target, Side::Rekordbox);
+}
+
+#[test]
+fn first_sync_playlists_can_be_merged() {
+    let mut w = World::new(3);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "A", &["r0", "r1"]));
+    w.dj.playlists
+        .insert("Q1".into(), pl("Q1", "A", &["d1", "d2"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), SyncOptions::default());
+    assert_eq!(p.conflicts.len(), 1);
+    let opts = SyncOptions {
+        merge_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts.clone());
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    w.apply_and_advance(&p);
+    assert_eq!(entries(&w.rb.playlists["P1"]), ["r0", "r1", "r2"]);
+    assert_eq!(entries(&w.dj.playlists["Q1"]), ["d0", "d1", "d2"]);
+    assert!(w.plan(all_caps(), opts).is_noop());
 }
 
 #[test]
