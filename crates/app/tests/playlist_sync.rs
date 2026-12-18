@@ -113,5 +113,8 @@ fn diagnostics_describe_the_djay_playlist_layout_without_names() {
     let report = twolibrary_app::diagnostics::report(&mut sess);
     assert!(report.contains("playlist layout ("), "{report}");
     assert!(report.contains("top level: "), "{report}");
-    assert!(!report.contains("Warm Up"), "playlist names must stay private");
+    assert!(
+        !report.contains("Warm Up"),
+        "playlist names must stay private"
+    );
 }
