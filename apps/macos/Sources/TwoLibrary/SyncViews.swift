@@ -341,10 +341,27 @@ struct SyncView: View {
         return nil
     }
 
+    /// The same failure for many changes is shown once, with a count.
+    func failureGroups(_ failed: [[String]]) -> [(reason: String, count: Int, example: String)] {
+        var order: [String] = []
+        var groups: [String: (Int, String)] = [:]
+        for f in failed {
+            let reason = f.count > 1 ? f[1...].joined(separator: ": ") : (f.first ?? "")
+            let what = f.count > 1 ? f[0] : ""
+            if let g = groups[reason] { groups[reason] = (g.0 + 1, g.1) } else { order.append(reason); groups[reason] = (1, what) }
+        }
+        return order.map { (reason: $0, count: groups[$0]!.0, example: groups[$0]!.1) }
+    }
+
     func resultCard(_ r: SyncApplyReport) -> some View {
         Card(title: r.failed.isEmpty ? "Sync complete" : "Some changes were not written", symbol: r.failed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", tint: r.failed.isEmpty ? .green : .orange) {
             Text("\(r.applied.count) changes written to \(r.sides_written.isEmpty ? "nothing" : r.sides_written.joined(separator: " and ")).")
-            ForEach(r.failed, id: \.self) { f in Text(f.joined(separator: ": ")).foregroundStyle(.red).font(.callout) }
+            ForEach(failureGroups(r.failed), id: \.reason) { g in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(g.reason).foregroundStyle(.red).font(.callout).textSelection(.enabled)
+                    Text(g.count == 1 ? g.example : "\(g.count) changes, such as \(g.example)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if !r.backups.isEmpty { Text("Backup: \(r.backups.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
             Button("Compare again") { Task { await model.planSync() } }.secondaryAction()
         }

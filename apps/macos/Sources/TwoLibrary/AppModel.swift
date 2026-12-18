@@ -208,8 +208,8 @@ final class AppModel: ObservableObject {
 
     // MARK: sync
 
-    func planSync() async {
-        syncResult = nil
+    func planSync(keepResult: Bool = false) async {
+        if !keepResult { syncResult = nil }
         syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan") })
         if let p = syncPlan { reflect(p) }
     }
@@ -309,8 +309,10 @@ final class AppModel: ObservableObject {
         let id = p.plan.plan_id
         if let r = await run("Writing changes (with backup)…", { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }) {
             syncResult = r
-            syncPlan = nil
             libraries = [:]
+            // Compare again so the page shows the libraries as they are now,
+            // keeping the result of this sync on screen.
+            await planSync(keepResult: true)
             await refreshStatus()
             await refreshBackups()
         }

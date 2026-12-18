@@ -549,3 +549,103 @@ fn multibyte_text_in_records() {
         Some("/Users/dj/日本語の曲.mp3")
     );
 }
+
+/// A library with three tracks and the given playlist records (no parent
+/// field when `parent` is None).
+fn layout_library(
+    records: &[(&str, &str, Option<&str>, u32)],
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    use twolibrary_djay::library::PLAYLISTS;
+    use twolibrary_djay::synth::{obj, SynthLibrary};
+    use twolibrary_djay::tsaf::Value;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("MediaLibrary.db");
+    let mut l = SynthLibrary::create(&db).unwrap();
+    for (i, key) in ["a1", "b2", "c3"].iter().enumerate() {
+        let url = format!("file:///Users/test/Music/tone%20{}.wav", i + 1);
+        l.add_track(
+            key,
+            &format!("Tone {}", i + 1),
+            "Tone Generator",
+            60.0,
+            &url,
+        )
+        .unwrap();
+    }
+    for (uuid, name, parent, ty) in records {
+        let mut fields = vec![
+            ("uuid", Value::Str(uuid.to_string())),
+            ("name", Value::Str(name.to_string())),
+        ];
+        if let Some(p) = parent {
+            fields.push(("parentUUID", Value::Str(p.to_string())));
+        }
+        fields.push(("type", Value::int(*ty)));
+        fields.push((
+            "itemUUIDs",
+            Value::Array {
+                tag: 0x0c,
+                items: vec![],
+            },
+        ));
+        l.put(PLAYLISTS, uuid, obj("ADCMediaItemPlaylist", fields))
+            .unwrap();
+    }
+    drop(l);
+    (d, db)
+}
+
+fn create_top_level(d: &std::path::Path, db: &std::path::Path) -> String {
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    let create = op(
+        Action::CreatePlaylist {
+            canonical: uuid::Uuid::from_u128(9),
+            parent_native_id: None,
+            name: "From rekordbox".into(),
+            kind: PlaylistKind::Static,
+            entries: vec!["a1".into(), "c3".into()],
+        },
+        vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+    );
+    let res = apply_ops(&setup(d, db, &probe, &caps), &[create]).expect("top-level create works");
+    res.created[&uuid::Uuid::from_u128(9)].clone()
+}
+
+#[test]
+fn top_level_container_kept_among_the_playlists() {
+    // The library's only "playlist" record is the container itself.
+    let (d, db) = layout_library(&[("ROOTREC", "", None, 0)]);
+    let before = read_path(&db, Default::default()).unwrap();
+    assert!(
+        before.snapshot.playlists.is_empty(),
+        "the container is not a playlist"
+    );
+    let id = create_top_level(d.path(), &db);
+    let after = read_path(&db, Default::default()).unwrap();
+    let p = &after.snapshot.playlists[&id];
+    assert_eq!(p.parent_native_id, None, "shown at the top level");
+    assert_eq!(
+        after.facts.raw_parent.get(&id).map(String::as_str),
+        Some("ROOTREC")
+    );
+    assert_eq!(p.entries.len(), 2);
+}
+
+#[test]
+fn top_level_playlists_without_a_parent_field() {
+    let (d, db) = layout_library(&[("P-1", "Existing", None, 1)]);
+    let before = read_path(&db, Default::default()).unwrap();
+    assert_eq!(before.snapshot.playlists.len(), 1);
+    let id = create_top_level(d.path(), &db);
+    let after = read_path(&db, Default::default()).unwrap();
+    assert_eq!(after.snapshot.playlists.len(), 2);
+    assert_eq!(after.snapshot.playlists[&id].parent_native_id, None);
+    assert!(
+        !after.facts.raw_parent.contains_key(&id),
+        "no parent field, like the others"
+    );
+}

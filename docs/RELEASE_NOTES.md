@@ -1,4 +1,9 @@
-**TwoLibrary 0.4.2 (pre-release): playlists that actually sync, your choice per domain, and updates built in.**
+**TwoLibrary 0.4.3 (pre-release): playlists that actually sync, your choice per domain, and updates built in.**
+
+Fixed in 0.4.3: new playlists failed to reach djay with "djay has no
+playlists yet" on libraries that lay out their top level differently; they
+are written now. After a sync the page shows the real track and playlist
+counts, and repeated failures are grouped.
 
 Fixed in 0.4.2: Sync no longer stops with "djay Pro changed since this
 plan was made" (it compares again and carries on); Performance Lock and

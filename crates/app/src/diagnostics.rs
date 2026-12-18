@@ -125,6 +125,84 @@ fn djay_inventory(conn: &Connection, out: &mut String) -> rusqlite::Result<()> {
             .collect::<Result<_, _>>()?;
         let _ = writeln!(out, "\nYapDatabase extensions: {}", ext.join(", "));
     }
+    djay_playlist_layout(conn, out)?;
+    Ok(())
+}
+
+/// How djay's playlists hang together (no names): where the top level is,
+/// which kinds of records exist and what their parents are.
+fn djay_playlist_layout(conn: &Connection, out: &mut String) -> rusqlite::Result<()> {
+    use twolibrary_djay::library::{detect_collections, top_level, TopLevel};
+    let cols = detect_collections(conn)?;
+    let rows: Vec<(String, Vec<u8>)> = conn
+        .prepare("SELECT key, data FROM database2 WHERE collection = ?1")?
+        .query_map([&cols.playlists], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut records = Vec::new();
+    let mut classes: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, b) in &rows {
+        if let Ok(d) = tsaf::decode(b) {
+            if let Some(o) = d.root.as_object() {
+                *classes.entry(o.class.clone()).or_default() += 1;
+                records.push((
+                    k.clone(),
+                    o.str("parentUUID").map(String::from),
+                    o.get("type").and_then(|v| v.as_int()),
+                ));
+            }
+        }
+    }
+    let ids: std::collections::BTreeSet<&str> = records.iter().map(|r| r.0.as_str()).collect();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut outside: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, p, t) in &records {
+        let parent = match p.as_deref() {
+            None => "no parent".to_string(),
+            Some(p) if ids.contains(p) => "parent is a playlist record".to_string(),
+            Some(p) => {
+                *outside.entry(p).or_default() += 1;
+                "parent outside the playlists".to_string()
+            }
+        };
+        *kinds.entry(format!("type {t:?}, {parent}")).or_default() += 1;
+    }
+    let _ = writeln!(
+        out,
+        "\nplaylist layout ({}: {} records):",
+        cols.playlists,
+        records.len()
+    );
+    for (c, n) in &classes {
+        let _ = writeln!(out, "  class {c}: {n}");
+    }
+    for (k, n) in &kinds {
+        let _ = writeln!(out, "  {k}: {n}");
+    }
+    let counts: Vec<usize> = outside.values().copied().collect();
+    let _ = writeln!(
+        out,
+        "  distinct outside parents: {} (records each: {:?})",
+        outside.len(),
+        counts
+    );
+    let top = match top_level(&records) {
+        TopLevel::Parent { in_collection, .. } => format!(
+            "a shared container {}",
+            if in_collection {
+                "kept among the playlists"
+            } else {
+                "outside the playlists"
+            }
+        ),
+        TopLevel::NoParent => "no parent field".into(),
+        TopLevel::Unknown(why) => format!("unknown — {why}"),
+    };
+    let _ = writeln!(out, "  top level: {top}");
     Ok(())
 }
 

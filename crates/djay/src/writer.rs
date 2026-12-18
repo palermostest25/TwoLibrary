@@ -510,7 +510,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
     // Leave out what cannot be done in this library rather than failing the
     // whole write: top-level playlists need the root container, which can
     // only be learned from an existing playlist.
-    let root_known = root_parent(&pre_conn)?.is_some();
+    let top = top_level_of(&pre_conn)?;
     let mut left_out: BTreeMap<String, String> = BTreeMap::new();
     for op in &mine {
         match &op.action {
@@ -527,8 +527,10 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
             | Action::MovePlaylist {
                 desired_parent: None,
                 ..
-            } if !root_known => {
-                left_out.insert(op.op_id.clone(), "djay has no playlists yet, so TwoLibrary cannot tell where top-level playlists belong. Create any playlist in djay, then sync again.".into());
+            } if matches!(top, library::TopLevel::Unknown(_)) => {
+                if let library::TopLevel::Unknown(why) = &top {
+                    left_out.insert(op.op_id.clone(), why.clone());
+                }
             }
             _ => {}
         }
@@ -617,16 +619,25 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         let mut d = playlist_doc(conn, playlist_native_id)?;
                         let o = d.root.as_object_mut().unwrap();
                         let cur = o.str("parentUUID").map(String::from);
-                        let root = root_parent(conn)?;
+                        let top = top_level_of(conn)?;
+                        let root = match &top {
+                            library::TopLevel::Parent { uuid, .. } => Some(uuid.clone()),
+                            _ => None,
+                        };
                         let cur_norm = cur.clone().filter(|p| Some(p) != root.as_ref());
                         if cur_norm.as_ref() != expected_parent.as_ref() {
                             return Err(pre("playlist was moved since planning"));
                         }
-                        let dest = desired_parent
-                            .clone()
-                            .or(root)
-                            .ok_or_else(|| pre("cannot determine the root folder"))?;
-                        o.set("parentUUID", Value::Str(dest));
+                        match (desired_parent, &top) {
+                            (Some(p), _) => o.set("parentUUID", Value::Str(p.clone())),
+                            (None, library::TopLevel::Parent { uuid, .. }) => {
+                                o.set("parentUUID", Value::Str(uuid.clone()))
+                            }
+                            (None, library::TopLevel::NoParent) => {
+                                o.remove("parentUUID");
+                            }
+                            (None, library::TopLevel::Unknown(why)) => return Err(pre(why)),
+                        }
                         store(conn, &cols().playlists, playlist_native_id, &d)?;
                     }
                     Action::CreatePlaylist {
@@ -639,10 +650,11 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         if *kind != PlaylistKind::Static {
                             return Err(pre("creating djay folders is not supported"));
                         }
-                        let parent = match parent_native_id {
-                            Some(p) => p.clone(),
-                            None => root_parent(conn)?
-                                .ok_or_else(|| pre("cannot determine the root folder"))?,
+                        let parent = match (parent_native_id, top_level_of(conn)?) {
+                            (Some(p), _) => Some(p.clone()),
+                            (None, library::TopLevel::Parent { uuid, .. }) => Some(uuid),
+                            (None, library::TopLevel::NoParent) => None,
+                            (None, library::TopLevel::Unknown(why)) => return Err(pre(&why)),
                         };
                         let id = new_uuid();
                         let doc = Document {
@@ -652,7 +664,6 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                                 fields: vec![
                                     (Some("uuid".into()), Value::Str(id.clone())),
                                     (Some("name".into()), Value::Str(name.clone())),
-                                    (Some("parentUUID".into()), Value::Str(parent)),
                                     (Some("type".into()), Value::int(1)),
                                     (
                                         Some("itemUUIDs".into()),
@@ -664,6 +675,12 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                                 ],
                             }),
                         };
+                        let mut doc = doc;
+                        if let (Some(p), Some(o)) = (parent, doc.root.as_object_mut()) {
+                            // Same field order as djay: uuid, name, parentUUID, …
+                            o.fields
+                                .insert(2, (Some("parentUUID".into()), Value::Str(p)));
+                        }
                         store(conn, &cols().playlists, &id, &doc)?;
                         t.insert((cols().playlists, id.clone()));
                         set_entries(conn, &id, &[], entries, &mut t)?;
@@ -717,32 +734,25 @@ fn created_or_new(touched: &BTreeSet<(String, String)>, coll: &str, key: &str) -
     touched.contains(&(coll.to_string(), key.to_string()))
 }
 
-/// The parentUUID shared by top-level playlists (a container record that is
-/// not itself a playlist).
-fn root_parent(conn: &Connection) -> Result<Option<String>, TxnError> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut ids = BTreeSet::new();
+/// Where top-level playlists hang in this library (see [`library::top_level`]).
+fn top_level_of(conn: &Connection) -> Result<library::TopLevel, TxnError> {
     let mut st = conn.prepare("SELECT key, data FROM database2 WHERE collection=?1")?;
     let rows: Vec<(String, Vec<u8>)> = st
         .query_map([cols().playlists], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    for (k, b) in &rows {
-        ids.insert(k.clone());
-        if let Ok(d) = tsaf::decode(b) {
-            if let Some(p) = d.root.as_object().and_then(|o| o.str("parentUUID")) {
-                *counts.entry(p.to_string()).or_default() += 1;
-            }
-        }
-    }
-    let candidates: Vec<(String, usize)> = counts
-        .into_iter()
-        .filter(|(p, _)| !ids.contains(p))
+    let records: Vec<(String, Option<String>, Option<i64>)> = rows
+        .iter()
+        .filter_map(|(k, b)| {
+            let d = tsaf::decode(b).ok()?;
+            let o = d.root.as_object()?;
+            Some((
+                k.clone(),
+                o.str("parentUUID").map(String::from),
+                o.get("type").and_then(|v| v.as_int()),
+            ))
+        })
         .collect();
-    Ok(if candidates.len() == 1 {
-        Some(candidates[0].0.clone())
-    } else {
-        None
-    })
+    Ok(library::top_level(&records))
 }
 
 fn verify_after(

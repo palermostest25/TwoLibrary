@@ -105,3 +105,13 @@ fn first_sync_decisions_are_saved_and_close_the_conflict() {
     // An unknown id is refused and changes nothing.
     assert!(appsync::resolve_conflicts(&mut sess, &[("nope".into(), Side::Djay)]).is_err());
 }
+
+#[test]
+fn diagnostics_describe_the_djay_playlist_layout_without_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut sess = session(d.path());
+    let report = twolibrary_app::diagnostics::report(&mut sess);
+    assert!(report.contains("playlist layout ("), "{report}");
+    assert!(report.contains("top level: "), "{report}");
+    assert!(!report.contains("Warm Up"), "playlist names must stay private");
+}

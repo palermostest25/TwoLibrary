@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.3
+
+- Playlists are written to djay libraries that keep their top-level
+  playlists without a shared parent, or inside a container record. Before,
+  every new playlist failed with "djay has no playlists yet…" even when
+  djay had playlists.
+- After a sync the Sync page compares again, so the library tiles show the
+  real counts instead of 0, and the result stays on screen.
+- The same failure for many changes is shown once, with a count.
+- The diagnostics report describes how djay's playlists are laid out
+  (counts and types only, no names).
+
 ## 0.4.2
 
 - Sync no longer fails with "djay Pro changed since this plan was made":

@@ -654,7 +654,28 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         .iter()
         .filter_map(|(_, o, _)| o.str("parentUUID").map(String::from))
         .collect();
+    // A top-level container kept among the playlists is not a playlist.
+    let container = match top_level(
+        &raw.iter()
+            .map(|(k, o, _)| {
+                (
+                    k.clone(),
+                    o.str("parentUUID").map(String::from),
+                    o.get("type").and_then(|v| v.as_int()),
+                )
+            })
+            .collect::<Vec<_>>(),
+    ) {
+        TopLevel::Parent {
+            uuid,
+            in_collection: true,
+        } => Some(uuid),
+        _ => None,
+    };
     for (i, (key, o, canonical)) in raw.iter().enumerate() {
+        if container.as_ref() == Some(key) {
+            continue;
+        }
         let parent_raw = o.str("parentUUID").map(String::from);
         if let Some(p) = &parent_raw {
             facts.raw_parent.insert(key.clone(), p.clone());
@@ -713,7 +734,8 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
             key.clone(),
             Playlist {
                 native_id: key.clone(),
-                parent_native_id: parent_raw.filter(|p| ids.contains(p)),
+                parent_native_id: parent_raw
+                    .filter(|p| ids.contains(p) && container.as_ref() != Some(p)),
                 kind,
                 name: o.str("name").unwrap_or_default().to_string(),
                 sort_index: i as i64,
@@ -769,4 +791,143 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
 pub fn read_path(db: &Path, source: SourceInfo) -> Result<DjayRead, DjayError> {
     let conn = twolibrary_platform::sqlite::open_read_only(db, None)?;
     read(&conn, source)
+}
+
+/// Where top-level playlists hang in a djay library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopLevel {
+    /// They share this `parentUUID`: a container record that is not a
+    /// playlist (stored elsewhere, or `in_collection` among the playlists).
+    Parent { uuid: String, in_collection: bool },
+    /// They have no `parentUUID` at all.
+    NoParent,
+    /// Cannot be told from this library, with the reason.
+    Unknown(String),
+}
+
+/// Work out the top level from the playlist records: (uuid, parentUUID,
+/// type). Rules, in order:
+/// 1. parents that are not playlist records: the one shared by most
+///    records (a clear winner) is the container;
+/// 2. otherwise a single record with no parent that is not an ordinary
+///    playlist (type 1) is a container kept among the playlists;
+/// 3. otherwise top-level playlists simply have no parent.
+pub fn top_level(records: &[(String, Option<String>, Option<i64>)]) -> TopLevel {
+    if records.is_empty() {
+        return TopLevel::Unknown(
+            "djay has no playlists yet, so TwoLibrary cannot tell where top-level playlists belong. Create any playlist in djay, then sync again.".into(),
+        );
+    }
+    let ids: BTreeSet<&str> = records.iter().map(|r| r.0.as_str()).collect();
+    let mut outside: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, p, _) in records {
+        if let Some(p) = p.as_deref().filter(|p| !ids.contains(p)) {
+            *outside.entry(p).or_default() += 1;
+        }
+    }
+    if !outside.is_empty() {
+        let mut counts: Vec<(&str, usize)> = outside.into_iter().collect();
+        counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+        if counts.len() == 1 || counts[0].1 > counts[1].1 {
+            return TopLevel::Parent {
+                uuid: counts[0].0.to_string(),
+                in_collection: false,
+            };
+        }
+        return TopLevel::Unknown(format!(
+            "djay's playlists hang under {} different containers, so TwoLibrary cannot tell which is the top level. Copy diagnostics from the Sync page and send them in.",
+            counts.len()
+        ));
+    }
+    let parentless: Vec<&(String, Option<String>, Option<i64>)> =
+        records.iter().filter(|r| r.1.is_none()).collect();
+    if parentless.len() == 1 && parentless[0].2 != Some(1) {
+        return TopLevel::Parent {
+            uuid: parentless[0].0.clone(),
+            in_collection: true,
+        };
+    }
+    if !parentless.is_empty() {
+        return TopLevel::NoParent;
+    }
+    TopLevel::Unknown(
+        "every djay playlist is inside another one, so TwoLibrary cannot tell where the top level is. Copy diagnostics from the Sync page and send them in.".into(),
+    )
+}
+
+#[cfg(test)]
+mod top_level_tests {
+    use super::*;
+
+    fn r(id: &str, p: Option<&str>, t: i64) -> (String, Option<String>, Option<i64>) {
+        (id.into(), p.map(String::from), Some(t))
+    }
+
+    #[test]
+    fn container_outside_the_playlists() {
+        let recs = [
+            r("a", Some("ROOT"), 1),
+            r("b", Some("ROOT"), 1),
+            r("c", Some("a"), 1),
+        ];
+        assert_eq!(
+            top_level(&recs),
+            TopLevel::Parent {
+                uuid: "ROOT".into(),
+                in_collection: false
+            }
+        );
+    }
+
+    #[test]
+    fn container_among_the_playlists() {
+        // The library's only "playlist" is the container itself.
+        assert_eq!(
+            top_level(&[r("root", None, 0)]),
+            TopLevel::Parent {
+                uuid: "root".into(),
+                in_collection: true
+            }
+        );
+        let recs = [r("root", None, 0), r("a", Some("root"), 1)];
+        assert_eq!(
+            top_level(&recs),
+            TopLevel::Parent {
+                uuid: "root".into(),
+                in_collection: true
+            }
+        );
+    }
+
+    #[test]
+    fn top_level_without_parent() {
+        assert_eq!(top_level(&[r("a", None, 1)]), TopLevel::NoParent);
+        assert_eq!(
+            top_level(&[r("a", None, 1), r("b", None, 3)]),
+            TopLevel::NoParent
+        );
+    }
+
+    #[test]
+    fn most_common_outside_parent_wins() {
+        let recs = [
+            r("a", Some("R"), 1),
+            r("b", Some("R"), 1),
+            r("c", Some("X"), 1),
+        ];
+        assert_eq!(
+            top_level(&recs),
+            TopLevel::Parent {
+                uuid: "R".into(),
+                in_collection: false
+            }
+        );
+        let tie = [r("a", Some("R"), 1), r("c", Some("X"), 1)];
+        assert!(matches!(top_level(&tie), TopLevel::Unknown(_)));
+    }
+
+    #[test]
+    fn empty_library() {
+        assert!(matches!(top_level(&[]), TopLevel::Unknown(_)));
+    }
 }
