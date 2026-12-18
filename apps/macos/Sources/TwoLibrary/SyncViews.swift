@@ -37,6 +37,7 @@ struct SyncView: View {
     @Binding var pane: Pane?
     @State private var selected: Set<String> = []
     @State private var showSuggestions = false
+    @State private var showMatching = false
 
     var body: some View {
         ScrollView {
@@ -146,56 +147,64 @@ struct SyncView: View {
                     Text("\(scan.playlists_paired) playlists paired").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Toggle("Also match tracks with the same title, artist and length (for files stored in different places)", isOn: Binding(
-                get: { model.config?.match_by_metadata ?? true },
-                set: { v in Task { await model.setMatchByMetadata(v) } }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            if let e = scan.explanation {
-                Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
-            }
             let rows = scan.suggestion_list ?? []
-            if !rows.isEmpty {
-                Divider()
-                HStack {
-                    Text("\(rows.count) possible matches — check the ones that are the same recording").font(.subheadline.weight(.medium))
-                    Spacer()
-                    Button("Select all") { selected = Set(rows.map(\.id)) }.secondaryAction().controlSize(.small)
-                    Button("Select none") { selected = [] }.secondaryAction().controlSize(.small)
-                    Button("Pair \(selected.count)") { Task { await model.pair(rows.filter { selected.contains($0.id) }) } }
-                        .primaryAction(large: false)
-                        .disabled(selected.isEmpty)
+            DisclosureGroup(isExpanded: Binding(get: { showMatching || scan.matched == 0 }, set: { showMatching = $0 })) {
+                VStack(alignment: .leading, spacing: 10) {
+                Toggle("Also match tracks with the same title, artist and length (for files stored in different places)", isOn: Binding(
+                    get: { model.config?.match_by_metadata ?? true },
+                    set: { v in Task { await model.setMatchByMetadata(v) } }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                if let e = scan.explanation {
+                    Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
                 }
-                DisclosureGroup(showSuggestions ? "Hide the list" : "Show the list (\(selected.count) selected)", isExpanded: $showSuggestions) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(rows.prefix(300)) { r in
-                            Toggle(isOn: Binding(get: { selected.contains(r.id) }, set: { v in if v { selected.insert(r.id) } else { selected.remove(r.id) } })) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("rekordbox  \(r.rekordbox_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                                    Text("djay       \(r.djay_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                                    if r.reason.contains("more than one") { Text(r.reason).font(.caption2).foregroundStyle(.orange) }
+                if !rows.isEmpty {
+                    Divider()
+                    HStack {
+                        Text("\(rows.count) possible matches — check the ones that are the same recording").font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button("Select all") { selected = Set(rows.map(\.id)) }.secondaryAction().controlSize(.small)
+                        Button("Select none") { selected = [] }.secondaryAction().controlSize(.small)
+                        Button("Pair \(selected.count)") { Task { await model.pair(rows.filter { selected.contains($0.id) }) } }
+                            .primaryAction(large: false)
+                            .disabled(selected.isEmpty)
+                    }
+                    DisclosureGroup(showSuggestions ? "Hide the list" : "Show the list (\(selected.count) selected)", isExpanded: $showSuggestions) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(rows.prefix(300)) { r in
+                                Toggle(isOn: Binding(get: { selected.contains(r.id) }, set: { v in if v { selected.insert(r.id) } else { selected.remove(r.id) } })) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("rekordbox  \(r.rekordbox_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                        Text("djay       \(r.djay_label)").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                        if r.reason.contains("more than one") { Text(r.reason).font(.caption2).foregroundStyle(.orange) }
+                                    }
                                 }
+                                .toggleStyle(.checkbox)
                             }
-                            .toggleStyle(.checkbox)
+                        }
+                        .padding(.top, 4)
+                    }
+                }
+                if !scan.sample_unmatched_rekordbox.isEmpty || !scan.sample_unmatched_djay.isEmpty {
+                    DisclosureGroup("Examples of tracks only in one app") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(scan.sample_unmatched_rekordbox, id: \.self) { Text("rekordbox: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                            ForEach(scan.sample_unmatched_djay, id: \.self) { Text("djay: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
                         }
                     }
-                    .padding(.top, 4)
                 }
-            }
-            if !scan.sample_unmatched_rekordbox.isEmpty || !scan.sample_unmatched_djay.isEmpty {
-                DisclosureGroup("Examples of tracks only in one app") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(scan.sample_unmatched_rekordbox, id: \.self) { Text("rekordbox: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
-                        ForEach(scan.sample_unmatched_djay, id: \.self) { Text("djay: \($0)").font(.caption.monospaced()).textSelection(.enabled) }
+                let warnings = scan.rekordbox.warnings.map { "rekordbox: \($0)" } + scan.djay.warnings.map { "djay: \($0)" }
+                if !warnings.isEmpty {
+                    DisclosureGroup("Notes from reading the libraries (\(warnings.count))") {
+                        ForEach(warnings, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
                     }
                 }
-            }
-            let warnings = scan.rekordbox.warnings.map { "rekordbox: \($0)" } + scan.djay.warnings.map { "djay: \($0)" }
-            if !warnings.isEmpty {
-                DisclosureGroup("Notes from reading the libraries (\(warnings.count))") {
-                    ForEach(warnings, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
                 }
+                .padding(.top, 6)
+            } label: {
+                Text(rows.isEmpty ? "Matching options" : "Matching options · \(rows.count) possible matches to check")
+                    .font(.subheadline)
             }
         }
     }
@@ -228,7 +237,7 @@ struct SyncView: View {
         } else if undecided {
             title = "Waiting for your decisions"
         } else if waiting {
-            title = "Nothing can be written yet"
+            title = "Nothing to write"
         } else if p.scan.matched == 0 {
             title = "Nothing to sync yet"
         } else {
@@ -271,7 +280,7 @@ struct SyncView: View {
 
     func emptyText(_ p: SidePlanResult, undecided: Bool, waiting: Bool) -> String {
         if undecided { return "Decide the differences above; what they lead to appears here." }
-        if waiting { return "The changes below cannot be written to this app version yet." }
+        if waiting { return "Everything that can be copied is in step. A few things can't be copied; see Left out below." }
         if p.scan.matched == 0 { return "No track is in both apps yet, so there is nothing to copy. Pair tracks below, or check that both apps use the same music files." }
         let cues = "The \(p.scan.matched.formatted()) tracks in both apps have the same cues"
         return p.scan.playlists_paired > 0 ? cues + ", and the playlists in both apps match." : cues + "."
@@ -304,7 +313,7 @@ struct SyncView: View {
     /// Changes that cannot be written, grouped by reason.
     func waitingCard(_ blocked: [PlanBlocked]) -> some View {
         let groups = Dictionary(grouping: blocked, by: \.reason).sorted { $0.value.count > $1.value.count }
-        return Card(title: "Can't be written yet (\(blocked.count.formatted()))", symbol: "pause.circle") {
+        return Card(title: "Left out (\(blocked.count.formatted()))", symbol: "info.circle") {
             ForEach(groups, id: \.key) { g in
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 2) {
@@ -326,9 +335,6 @@ struct SyncView: View {
     }
 
     func writeBlocker(_ p: SidePlanResult) -> String? {
-        if model.config?.experimental_writes == false && model.config?.writes_consented == false {
-            return "Writing is turned off in Settings."
-        }
         let targets = Set(p.ops_view.map { $0.target == "djay" ? "djay" : "rekordbox" })
         if targets.contains("rekordbox") && model.status.rekordbox_running == true { return "Quit rekordbox first." }
         if targets.contains("djay") && model.status.djay_running == true { return "Quit djay Pro first." }

@@ -1,4 +1,10 @@
-**TwoLibrary 0.4.1 (pre-release): playlists that actually sync, your choice per domain, and updates built in.**
+**TwoLibrary 0.4.2 (pre-release): playlists that actually sync, your choice per domain, and updates built in.**
+
+Fixed in 0.4.2: Sync no longer stops with "djay Pro changed since this
+plan was made" (it compares again and carries on); Performance Lock and
+other settings work without restarting; a much shorter Settings page;
+things djay can't take (memory cues) are explained instead of shown as
+errors.
 
 Fixed in 0.4.1: rekordbox playlists that rekordbox marks read-only (often
 because of gaps in their track numbering) were skipped without a word, so
@@ -40,9 +46,9 @@ control for now.
 
 | File | For |
 |---|---|
-| `TwoLibrary-0.4.1-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
-| `TwoLibrary-0.4.1-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
-| `twolibrary-cli-0.4.1-windows-x64.zip` | Optional command-line tool. |
+| `TwoLibrary-0.4.2-macos-arm64-x86_64.dmg` | macOS 13+ (Apple silicon and Intel). |
+| `TwoLibrary-0.4.2-windows-x64.msi` | Windows 10/11 x64. Installs for your user, no admin rights. |
+| `twolibrary-cli-0.4.2-windows-x64.zip` | Optional command-line tool. |
 
 **First launch on macOS:** the app isn't signed with an Apple Developer ID yet.
 Open it once, then go to System Settings → Privacy & Security → **Open

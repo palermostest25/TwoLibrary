@@ -137,64 +137,72 @@ struct SettingsView: View {
     @State private var rbKey = ""
     @State private var olKey = ""
 
+    @State private var showAdvanced = false
+
     var body: some View {
         Form {
             if let c = model.config {
-                Section("Sync") {
-                    Toggle("Match tracks by title, artist and length when file locations differ", isOn: Binding(get: { c.match_by_metadata ?? true }, set: { v in Task { await model.setConfig(["match_by_metadata": v]) } }))
-                    Toggle("Write changes to rekordbox and djay (testing mode)", isOn: Binding(get: { c.experimental_writes }, set: { v in Task { await model.setConfig(["experimental_writes": v]) } }))
-                    Toggle("Sync automatically when an app quits", isOn: Binding(get: { c.auto_sync }, set: { v in Task { await model.setConfig(["auto_sync": v]) } }))
-                    Picker("Cues and loops", selection: Binding(get: { model.cueDirection }, set: { v in Task { await model.setDirection(cues: v) } })) {
-                        ForEach(directionChoices, id: \.self) { Text($0.title).tag($0.value) }
+                Section {
+                    Toggle(isOn: Binding(get: { c.auto_sync }, set: { v in Task { await model.setConfig(["auto_sync": v]) } })) {
+                        Text("Sync automatically")
+                        Text("When you quit rekordbox or djay, TwoLibrary syncs the changes you made in it.")
                     }
-                    Picker("Playlists", selection: Binding(get: { model.playlistDirection }, set: { v in Task { await model.setDirection(playlists: v) } })) {
-                        ForEach(directionChoices, id: \.self) { Text($0.title).tag($0.value) }
+                    Toggle(isOn: Binding(get: { c.performance_lock }, set: { v in Task { await model.setConfig(["performance_lock": v]) } })) {
+                        Text("Performance Lock")
+                        Text("Pauses everything while you play: no reading, no writing. Also in the menu bar.")
                     }
-                    Toggle("Create playlists that exist in one app only", isOn: Binding(get: { c.create_missing_playlists }, set: { v in Task { await model.setConfig(["create_missing_playlists": v]) } }))
-                    Toggle("Performance Lock (no writes or scans while you play)", isOn: Binding(get: { c.performance_lock }, set: { v in Task { await model.setConfig(["performance_lock": v]) } }))
+                } header: {
+                    Text("Syncing")
+                } footer: {
+                    Text("What to sync, and in which direction, is set on the Sync page.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Libraries") {
-                    LabeledContent("rekordbox") {
-                        HStack { Text(c.rekordbox_db ?? "Not found").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary); Button("Choose…") { model.chooseLibrary("rekordbox_db") } }
-                    }
-                    LabeledContent("djay Pro") {
-                        HStack { Text(c.djay_db ?? "Not found").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary); Button("Choose…") { model.chooseLibrary("djay_db") } }
-                    }
+                    libraryRow("rekordbox", c.rekordbox_db, key: "rekordbox_db")
+                    libraryRow("djay Pro", c.djay_db, key: "djay_db")
                 }
-                Section("General") {
-                    Toggle("Open TwoLibrary at login", isOn: Binding(get: { c.start_at_login }, set: { v in Task { await model.setConfig(["start_at_login": v]) } }))
-                }
-                Section("Updates") {
+                Section("App") {
+                    Toggle("Open TwoLibrary at login", isOn: Binding(get: { c.start_at_login }, set: { v in Task { await model.setConfig(["start_at_login": v], refreshStatus: false) } }))
                     if updater.isConfigured {
-                        Toggle("Check for updates automatically", isOn: $updater.automaticChecks)
-                        LabeledContent("Version") {
-                            HStack {
-                                Text(appVersion).foregroundStyle(.secondary)
-                                Button("Check now") { updater.checkForUpdates() }.disabled(!updater.canCheck)
+                        Toggle("Install updates automatically", isOn: $updater.automaticChecks)
+                    }
+                    LabeledContent("Version") {
+                        HStack {
+                            Text(appVersion).foregroundStyle(.secondary)
+                            if updater.isConfigured {
+                                Button("Check for Updates") { updater.checkForUpdates() }.disabled(!updater.canCheck)
                             }
                         }
-                    } else {
-                        Text("This build does not check for updates.").foregroundStyle(.secondary)
                     }
                 }
             }
-            Section("Database passphrases (advanced)") {
-                Text("TwoLibrary already knows the standard passphrases. Only fill these in if AlphaTheta changes them.").font(.caption).foregroundStyle(.secondary)
-                SecureField("rekordbox master.db", text: $rbKey)
-                SecureField("USB OneLibrary", text: $olKey)
-                HStack {
-                    Button("Save") {
-                        if !rbKey.isEmpty { Keychain.set("rekordbox", rbKey) }
-                        if !olKey.isEmpty { Keychain.set("onelibrary", olKey) }
-                        rbKey = ""; olKey = ""
+            Section {
+                DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                    Text("Database passphrases. TwoLibrary knows the standard ones; only fill these in if AlphaTheta changes them.").font(.caption).foregroundStyle(.secondary)
+                    SecureField("rekordbox master.db", text: $rbKey)
+                    SecureField("USB OneLibrary", text: $olKey)
+                    HStack {
+                        Button("Save") {
+                            if !rbKey.isEmpty { Keychain.set("rekordbox", rbKey) }
+                            if !olKey.isEmpty { Keychain.set("onelibrary", olKey) }
+                            rbKey = ""; olKey = ""
+                        }
+                        Button("Use built-in passphrases") { Keychain.remove("rekordbox"); Keychain.remove("onelibrary") }
                     }
-                    Button("Use built-in passphrases") { Keychain.remove("rekordbox"); Keychain.remove("onelibrary") }
                 }
             }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .task { await model.refreshConfig() }
+    }
+
+    func libraryRow(_ name: String, _ path: String?, key: String) -> some View {
+        LabeledContent(name) {
+            HStack {
+                Text(path ?? "Not found").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(path ?? "")
+                Button("Change…") { model.chooseLibrary(key) }
+            }
+        }
     }
 
     private var appVersion: String {

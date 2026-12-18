@@ -110,13 +110,17 @@ impl Config {
     }
 
     pub fn load(store: &Store) -> Result<Config> {
-        Ok(store.get_setting::<Config>("config")?.unwrap_or(Config {
+        let mut c = store.get_setting::<Config>("config")?.unwrap_or(Config {
             backup_retention_days: 30,
-            experimental_writes: true,
             match_by_metadata: true,
-            create_missing_playlists: true,
             ..Default::default()
-        }))
+        });
+        // No longer settings: writes happen only when the user presses Sync
+        // (or turns on automatic sync), always after a verified backup; and
+        // a playlist in one app is always offered to the other.
+        c.experimental_writes = true;
+        c.create_missing_playlists = true;
+        Ok(c)
     }
     pub fn save(&self, store: &Store) -> Result<()> {
         Ok(store.set_setting("config", self)?)

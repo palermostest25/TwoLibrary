@@ -297,10 +297,10 @@ fn stale_plan_and_performance_lock() {
         )
         .unwrap();
     }
-    assert!(
-        apply(&mut w.sess, &p.plan_id).is_err(),
-        "stale plan must be refused"
-    );
+    // A library changed after the plan: TwoLibrary compares again and
+    // applies the fresh plan instead of the stale one.
+    let r = apply(&mut w.sess, &p.plan_id).expect("stale plan is re-planned");
+    assert_ne!(r.plan_id, p.plan_id, "the fresh plan was applied");
     w.sess.config.performance_lock = true;
     let (p, _) = {
         let o = w.sess.config.sync_options();

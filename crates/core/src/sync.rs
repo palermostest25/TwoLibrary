@@ -457,18 +457,15 @@ impl<'a> Ctx<'a> {
             .filter(|c| !caps.contains(c))
             .collect();
         if !missing.is_empty() {
-            let reason = self.input.snap(target).source.app.clone();
+            let things: Vec<&str> = missing.iter().map(|c| capability_words(*c)).collect();
             self.plan.blocked.push(Blocked {
                 entity,
                 target,
                 reason: format!(
-                    "{} is not validated for writes on this {} build",
-                    missing
-                        .iter()
-                        .map(|c| format!("{c:?}"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    reason
+                    "{} can't receive {} yet; they stay in {}",
+                    target.display_name(),
+                    things.join(" or "),
+                    target.other().display_name()
                 ),
                 missing,
                 summary: action.summary(),
@@ -1628,4 +1625,22 @@ fn same_name_flattened(ctx: &Ctx, r: &Playlist, d: &Playlist) -> bool {
             && d.parent_native_id.is_some()
             && r.name != d.name
             && r.name == ctx.name_in(Side::Rekordbox, Side::Djay, d))
+}
+
+/// A capability as a person would say it.
+fn capability_words(c: Capability) -> &'static str {
+    match c {
+        Capability::WriteHotCues => "hot cues",
+        Capability::WriteMemoryCues => "memory cues",
+        Capability::WriteLoops => "loops",
+        Capability::WriteCueLabels => "cue names",
+        Capability::WriteCueColors => "cue colours",
+        Capability::WritePlaylistEntries => "playlist tracks",
+        Capability::RenamePlaylist => "playlist renames",
+        Capability::CreatePlaylist => "new playlists",
+        Capability::DeletePlaylist => "playlist deletions",
+        Capability::MovePlaylist => "playlist moves",
+        Capability::CreateFolder => "folders",
+        Capability::RegisterTrack => "new tracks",
+    }
 }

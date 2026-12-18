@@ -474,9 +474,17 @@ pub struct ApplyReport {
     pub baseline_entities: usize,
 }
 
-/// Apply a stored plan. Requires both libraries to be exactly as they were
-/// when the plan was made; otherwise the caller must plan again.
+/// Apply a stored plan. If a library changed since the plan was made, the
+/// libraries are compared again and the fresh plan is applied instead.
 pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
+    apply_inner(sess, plan_id, false)
+}
+
+fn plan_fn(sess: &mut Session, options: SyncOptions) -> Result<(Plan, ScanReport)> {
+    plan(sess, options)
+}
+
+fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<ApplyReport> {
     sess.config.check_lock()?;
     let plan = sess
         .store
@@ -487,13 +495,21 @@ pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
     }
     let rb = sess.read_side(Side::Rekordbox)?;
     let dj = sess.read_side(Side::Djay)?;
-    for (side, s) in [(Side::Rekordbox, &rb), (Side::Djay, &dj)] {
-        if plan.source_revisions.get(&side) != Some(&s.revision_digest) {
-            return Err(AppError::Blocked(format!(
-                "{} changed since this plan was made; plan again",
-                side.display_name()
-            )));
+    let stale = [(Side::Rekordbox, &rb), (Side::Djay, &dj)]
+        .iter()
+        .any(|(side, s)| plan.source_revisions.get(side) != Some(&s.revision_digest));
+    if stale {
+        // A library changed after the comparison (djay touches its database
+        // after quitting, for example). Compare again and write that: every
+        // op still checks its own precondition before it changes anything.
+        if refreshed {
+            return Err(AppError::Blocked(
+                "a library keeps changing while TwoLibrary writes; quit rekordbox and djay and try again".into(),
+            ));
         }
+        let opts = sess.config.sync_options();
+        let (fresh, _) = plan_fn(sess, opts)?;
+        return apply_inner(sess, &fresh.plan_id, true);
     }
     let tracks = sess.store.track_mappings()?;
     let mut playlists = sess.store.playlist_mappings()?;

@@ -118,8 +118,9 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ConfigCmd {
     Show,
-    /// Keys: rekordbox-db, djay-db, auto-sync, direction, performance-lock,
-    /// writes-consented, create-missing-playlists, start-at-login.
+    /// Keys: rekordbox-db, djay-db, auto-sync, direction, playlist-direction,
+    /// initial-cues, initial-playlists, performance-lock, writes-consented,
+    /// start-at-login.
     Set {
         key: String,
         value: String,
@@ -371,8 +372,6 @@ fn run(cli: Cli) -> Result<(), AppError> {
                     "auto-sync" => c.auto_sync = parse_bool(&value)?,
                     "performance-lock" => c.performance_lock = parse_bool(&value)?,
                     "writes-consented" => c.writes_consented = parse_bool(&value)?,
-                    "experimental-writes" => c.experimental_writes = parse_bool(&value)?,
-                    "create-missing-playlists" => c.create_missing_playlists = parse_bool(&value)?,
                     "start-at-login" => c.start_at_login = parse_bool(&value)?,
                     "direction" => c.direction = parse_direction(&value)?,
                     "playlist-direction" => c.playlist_direction = Some(parse_direction(&value)?),

@@ -222,10 +222,18 @@ pub fn run_agent(
                 false
             }
         };
+        // Settings changed in the window (Performance Lock, directions…)
+        // take effect at once, without restarting.
+        let fresh = crate::config::Config::load(&sess.store)?;
+        let settings_changed = fresh != sess.config;
+        if settings_changed {
+            sess.config = fresh;
+        }
         let now = [running(sess, Side::Rekordbox), running(sess, Side::Djay)];
         let quit = (0..2).any(|i| was_running[i] == Some(true) && now[i] == Some(false));
+        let opened_or_quit = now != was_running;
         was_running = now;
-        if !(changed || quit) {
+        if !(changed || opened_or_quit || settings_changed) {
             continue;
         }
         st = status(sess);

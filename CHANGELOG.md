@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2
+
+- Sync no longer fails with "djay Pro changed since this plan was made":
+  if a library changed after the comparison, TwoLibrary compares again and
+  writes the fresh result (each change still checks its own starting point).
+- Settings changed in the window (Performance Lock, directions, automatic
+  sync) take effect at once; no restart needed. Opening or quitting an app
+  updates the status straight away.
+- Settings page cut down to Syncing (automatic sync, Performance Lock),
+  Libraries and App; passphrases under Advanced. "Testing mode" and
+  "Create playlists that exist in one app only" are no longer settings:
+  writes happen only when you press Sync (or with automatic sync), always
+  after a backup.
+- Things one app can't take (djay has no memory cues) are listed as "Left
+  out" in plain words instead of as errors.
+- Sync page: the track-matching details are folded away.
+
 ## 0.4.1
 
 - Playlists rekordbox marks read-only (for example when its track
