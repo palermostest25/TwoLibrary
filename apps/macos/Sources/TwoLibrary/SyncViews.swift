@@ -256,6 +256,10 @@ struct SyncView: View {
                     if settled && p.scan.matched > 0 {
                         Button("Remember as in sync") { Task { await model.applySync() } }.secondaryAction().disabled(model.busy != nil)
                     }
+                    Button { } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                        .primaryAction()
+                        .disabled(true)
+                        .help("Nothing to write right now")
                 } else {
                     Button { Task { await model.applySync() } } label: { Label("Sync \(ops.count.formatted()) changes", systemImage: "arrow.triangle.2.circlepath") }
                         .primaryAction()
@@ -269,7 +273,8 @@ struct SyncView: View {
         if undecided { return "Decide the differences above; what they lead to appears here." }
         if waiting { return "The changes below cannot be written to this app version yet." }
         if p.scan.matched == 0 { return "No track is in both apps yet, so there is nothing to copy. Pair tracks below, or check that both apps use the same music files." }
-        return "The \(p.scan.matched.formatted()) tracks in both apps have the same cues, and their playlists match."
+        let cues = "The \(p.scan.matched.formatted()) tracks in both apps have the same cues"
+        return p.scan.playlists_paired > 0 ? cues + ", and the playlists in both apps match." : cues + "."
     }
 
     /// "Into djay Pro — 164 playlists · 230 cue changes", expandable.

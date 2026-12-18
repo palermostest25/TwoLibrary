@@ -274,6 +274,8 @@ struct Ctx<'a> {
     /// Canonical tracks present in both libraries. Playlists are compared and
     /// written over these; tracks one app lacks stay where they are.
     shared: HashSet<Uuid>,
+    /// Playlists that may be read but not changed in one app, with why.
+    readonly: HashMap<(Side, Uuid), String>,
     plan: Plan,
     counter: usize,
 }
@@ -424,6 +426,25 @@ impl<'a> Ctx<'a> {
                 entity,
                 target,
                 reason: format!("sync direction excludes {} -> {}", from, target),
+                missing: vec![],
+                summary: action.summary(),
+            });
+            return;
+        }
+        let pl = match &entity {
+            EntityRef::Playlist { playlist } | EntityRef::PlaylistEntries { playlist } => {
+                Some(*playlist)
+            }
+            _ => None,
+        };
+        if let Some(why) = pl.and_then(|c| self.readonly.get(&(target, c))) {
+            self.plan.blocked.push(Blocked {
+                entity,
+                target,
+                reason: format!(
+                    "this playlist can't be changed in {} ({why})",
+                    target.display_name()
+                ),
                 missing: vec![],
                 summary: action.summary(),
             });
@@ -598,6 +619,7 @@ pub fn plan_sync(input: &SyncInput) -> Plan {
             .filter(|m| m.rekordbox.is_some() && m.djay.is_some())
             .map(|m| m.canonical_id)
             .collect(),
+        readonly: HashMap::new(),
         plan: Plan {
             plan_id: String::new(),
             direction: input.options.direction,
@@ -871,6 +893,7 @@ fn plan_playlists(ctx: &mut Ctx) {
     order.sort_by_key(|m| depth(m));
     let mut created: HashMap<(Side, Uuid), String> = HashMap::new();
     let mut flattened_folders = 0usize;
+    let mut unsupported = 0usize;
 
     for m in order {
         let c = m.canonical_id;
@@ -883,10 +906,17 @@ fn plan_playlists(ctx: &mut Ctx) {
             .as_ref()
             .and_then(|id| input.rekordbox.playlists.get(id));
         let dp = m.djay.as_ref().and_then(|id| input.djay.playlists.get(id));
-        if rp.is_some_and(|p| p.kind == PlaylistKind::Smart)
-            || dp.is_some_and(|p| p.kind == PlaylistKind::Smart)
-        {
-            continue; // smart playlists are read-only
+        let readable = |p: &Playlist| matches!(p.kind, PlaylistKind::Static | PlaylistKind::Folder);
+        if rp.is_some_and(|p| !readable(p)) || dp.is_some_and(|p| !readable(p)) {
+            unsupported += 1; // smart playlists and unknown kinds
+            continue;
+        }
+        // A read-only playlist can still be copied from; only changes to it
+        // are held back (see push_op).
+        for (side, p) in [(Side::Rekordbox, rp), (Side::Djay, dp)] {
+            if let Some(why) = p.and_then(|p| p.read_only_reason.clone()) {
+                ctx.readonly.insert((side, c), why);
+            }
         }
         // Older baselines may list tracks one app lacks; compare shared ones.
         let base_owned = input.baseline.playlists.get(&c).map(|b| PlaylistBaseline {
@@ -896,17 +926,6 @@ fn plan_playlists(ctx: &mut Ctx) {
         let base = base_owned.as_ref();
         match (rp, dp) {
             (Some(r), Some(d)) => {
-                if !r.is_writable() || !d.is_writable() {
-                    let why = r
-                        .read_only_reason
-                        .clone()
-                        .or(d.read_only_reason.clone())
-                        .unwrap_or_else(|| "unsupported kind".into());
-                    ctx.plan
-                        .notes
-                        .push(format!("playlist {:?} is read-only: {why}", r.name));
-                    continue;
-                }
                 if (r.kind == PlaylistKind::Folder) != (d.kind == PlaylistKind::Folder) {
                     ctx.conflict(
                         entity,
@@ -972,7 +991,15 @@ fn plan_playlists(ctx: &mut Ctx) {
                             js(&(have == Side::Djay).then_some(&state)),
                         );
                     }
-                } else if input.options.create_missing_playlists && one.is_writable() {
+                } else if !input.options.create_missing_playlists {
+                    ctx.plan.blocked.push(Blocked {
+                        entity,
+                        target: missing,
+                        reason: "creating playlists that exist in one app only is turned off in Settings".into(),
+                        missing: vec![],
+                        summary: format!("create {:?}", one.name),
+                    });
+                } else {
                     let can_folder = ctx.caps(missing).contains(&Capability::CreateFolder);
                     if one.kind == PlaylistKind::Folder && !can_folder {
                         // Its playlists go to the top level, named with the path.
@@ -1070,6 +1097,11 @@ fn plan_playlists(ctx: &mut Ctx) {
             }
             (None, None) => {}
         }
+    }
+    if unsupported > 0 {
+        ctx.plan.notes.push(format!(
+            "{unsupported} smart or unsupported playlists are not synced"
+        ));
     }
     if flattened_folders > 0 {
         ctx.plan.notes.push(format!(

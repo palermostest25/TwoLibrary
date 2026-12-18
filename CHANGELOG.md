@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1
+
+- Playlists rekordbox marks read-only (for example when its track
+  numbering has gaps, common in real libraries) were skipped silently; they
+  are now copied to djay, and only changes *into* them are held back, with
+  the reason shown.
+- With "Create playlists that exist in one app only" off, those playlists
+  are listed as not written (with the reason) instead of being skipped.
+- macOS: the Sync button is always shown (greyed out when there is nothing
+  to write); "in sync" no longer claims playlists match when none are paired.
+
 ## 0.4.0
 
 - Playlists sync even when some of their tracks are in one app only: they

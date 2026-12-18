@@ -679,3 +679,46 @@ fn plan_ids_are_deterministic() {
     let b = w.plan(all_caps(), SyncOptions::default());
     assert_eq!(a.plan_id, b.plan_id);
 }
+
+#[test]
+fn read_only_playlists_are_still_copied_from() {
+    let mut w = World::new(1);
+    w.dj.playlists.insert("Q0".into(), pl("Q0", "Other", &[]));
+    let mut p1 = pl("P1", "Gaps", &["r0"]);
+    p1.read_only_reason = Some("entry numbering has gaps or repeats".into());
+    w.rb.playlists.insert("P1".into(), p1);
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), creating());
+    assert!(
+        p.ops
+            .iter()
+            .any(|o| matches!(&o.action, Action::CreatePlaylist { name, .. } if name == "Gaps")),
+        "{p:#?}"
+    );
+    w.apply_and_advance(&p);
+    // A change in djay cannot go into the read-only rekordbox playlist: it
+    // is listed as blocked, not silently dropped.
+    w.dj.playlists.get_mut("new-Gaps").unwrap().entries.clear();
+    let p = w.plan(all_caps(), creating());
+    assert!(p.ops.is_empty(), "{p:#?}");
+    assert_eq!(p.blocked.len(), 1, "{p:#?}");
+    assert!(p.blocked[0]
+        .reason
+        .contains("can't be changed in rekordbox"));
+}
+
+#[test]
+fn playlists_not_created_when_turned_off_are_listed() {
+    let mut w = World::new(1);
+    w.dj.playlists.insert("Q0".into(), pl("Q0", "Other", &[]));
+    w.rb.playlists.insert("P1".into(), pl("P1", "Set", &["r0"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let p = w.plan(all_caps(), SyncOptions::default());
+    assert!(p.ops.is_empty());
+    assert!(
+        p.blocked
+            .iter()
+            .any(|b| b.reason.contains("turned off in Settings")),
+        "{p:#?}"
+    );
+}
