@@ -340,11 +340,6 @@ struct SyncView: View {
     }
 }
 
-struct ConflictsView: View {
-    @EnvironmentObject var model: AppModel
-    @Binding var pane: Pane?
-}
-
 /// Directions for cues and playlists, and who wins where they differ before
 /// the first sync.
 struct SyncSettingsCard: View {
