@@ -161,6 +161,12 @@ struct SyncView: View {
                     systemImage: "wrench.and.screwdriver"
                 )
                     .font(.caption).foregroundStyle(.orange)
+            } else if side == "djay", let incomplete = summary?.incomplete_playlists, incomplete > 0 {
+                Label(
+                    "\(incomplete.formatted()) \(incomplete == 1 ? "playlist needs" : "playlists need") track links updated in djay Pro",
+                    systemImage: "wrench.and.screwdriver"
+                )
+                    .font(.caption).foregroundStyle(.orange)
             }
             if running == true && receives {
                 Label("Quit \(side == "djay" ? "djay Pro" : "rekordbox") before syncing so it can receive changes", systemImage: "exclamationmark.circle")
@@ -175,7 +181,7 @@ struct SyncView: View {
     func repairBanner(_ count: Int) -> some View {
         let word = count == 1 ? "playlist" : "playlists"
         return Card(title: "Reconnect \(count.formatted()) \(word) in djay Pro", symbol: "wrench.and.screwdriver.fill", tint: .blue) {
-            Text("An earlier TwoLibrary sync saved \(count == 1 ? "this playlist" : "these playlists") to djay’s database without updating djay’s browser index, so djay didn’t display \(count == 1 ? "it" : "them"). Pressing Sync below reconnects \(count == 1 ? "it" : "them") in place without duplicating anything.")
+            Text("An earlier TwoLibrary sync saved \(count == 1 ? "this playlist" : "these playlists") to djay’s database without all of djay’s browser or track links, so djay either hid \(count == 1 ? "it" : "them") or showed blank rows. Pressing Sync below reconnects \(count == 1 ? "it" : "them") in place without duplicating anything.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -357,12 +363,17 @@ struct SyncView: View {
         return parts.isEmpty ? "Everything enabled is in sync." : "In sync: \(parts.joined(separator: ", and "))."
     }
 
-    /// "Into djay Pro — 146 to reconnect · 18 playlist changes · 12 tracks with cue changes", expandable.
+    /// "Into djay Pro — 2,606 tracks to import · 146 playlists to reconnect · 18 playlist changes · 12 tracks with cue changes", expandable.
     func opsGroup(_ target: String, _ ops: [OpView]) -> some View {
+        let imports = ops.filter { $0.kind == "import" }.count
+        let links = ops.filter { $0.kind == "materialize" }.count
+        let tracks = ops.filter(\.isTrack).count
         let cues = ops.filter(\.isCues).count
         let repairs = ops.filter(\.isRepair).count
-        let otherLists = ops.count - cues - repairs
+        let otherLists = ops.count - tracks - cues - repairs
         let parts = [
+            imports > 0 ? "\(imports.formatted()) \(imports == 1 ? "track" : "tracks") to import" : nil,
+            links > 0 ? "\(links.formatted()) \(links == 1 ? "track" : "tracks") to link" : nil,
             repairs > 0 ? "\(repairs.formatted()) \(repairs == 1 ? "playlist" : "playlists") to reconnect" : nil,
             otherLists > 0 ? "\(otherLists.formatted()) playlist \(otherLists == 1 ? "change" : "changes")" : nil,
             cues > 0 ? "\(cues.formatted()) \(cues == 1 ? "track" : "tracks") with cue changes" : nil,

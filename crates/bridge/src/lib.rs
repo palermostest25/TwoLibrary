@@ -113,6 +113,16 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
                 .iter()
                 .map(|o| {
                     let (domain, kind) = match o.action {
+                        twolibrary_core::plan::Action::RegisterTrack {
+                            materialize_only, ..
+                        } => (
+                            "tracks",
+                            if materialize_only {
+                                "materialize"
+                            } else {
+                                "import"
+                            },
+                        ),
                         twolibrary_core::plan::Action::UpdateCues { .. } => ("cues", "cues"),
                         twolibrary_core::plan::Action::CreatePlaylist { .. } => {
                             ("playlists", "create")
@@ -569,6 +579,9 @@ mod tests {
         assert!(ops
             .iter()
             .any(|o| o["summary"].as_str().unwrap_or("").contains("Warm Up")));
+        assert!(ops
+            .iter()
+            .any(|o| o["domain"] == "tracks" && o["kind"] == "import"));
 
         // Turn both cues and playlists Off via config_set -> sync_plan yields 0 ops.
         let off = json!({

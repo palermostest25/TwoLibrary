@@ -21,10 +21,32 @@ use twolibrary_platform::sqlite::{has_table, table_columns};
 use twolibrary_platform::txn::TxnError;
 
 pub const ROOT: &str = "mediaItemPlaylist-root";
+pub const LOC_INDEX: &str = "secondaryIndex_mediaItemLocationIndex";
 const LISTS: &str = "view_mediaItemPlaylistsView";
 const ITEMS: &str = "view_mediaItemPlaylistView";
 const NAMES: &str = "secondaryIndex_mediaItemPlaylistIndex";
 const EDGES: &str = "relationship_relationship";
+
+/// Derived YapDatabase extensions in djay Pro whose `versionTag` in `yap2`
+/// is reset to `'0'` after modifying tracks or playlists so djay rebuilds
+/// All Music, FTS search, secondary indexes, and views natively on next launch.
+/// Never includes `cloudKit`, `databaseInfo`, `contentPacks`, or `queues`.
+pub const DERIVED_EXTENSIONS: &[&str] = &[
+    "mediaView",
+    "mediaItemsView",
+    "mediaItemOriginalSourceView",
+    "mediaItemIndex",
+    "mediaItemUserDataIndex",
+    "mediaItemTitleIDSearchIndex",
+    "mediaItemAnalyzedDataIndex",
+    "mediaItemKeySignatureIndexView",
+    "searchIndex",
+    "relationship",
+    "mediaItemPlaylistsView",
+    "mediaItemPlaylistView",
+    "mediaItemPlaylistIndex",
+    "recentlyAddedMediaItemsView",
+];
 
 const MAX_PAGE_SIZE: usize = 50;
 
@@ -336,6 +358,17 @@ fn row(db: &Connection, collection: &str, key: &str) -> Result<i64> {
     row_opt(db, collection, key)?.ok_or_else(|| invalid("missing referenced record"))
 }
 
+pub(crate) fn root_key_opt(db: &Connection, cols: &Collections) -> Result<Option<String>> {
+    if row_opt(db, &cols.playlists, ROOT)?.is_some() {
+        return Ok(Some(ROOT.to_owned()));
+    }
+    let Some(_) = detect_schema(db)? else {
+        return Ok(None);
+    };
+    let lists = View::read(db, LISTS)?;
+    Ok(root_key_for(db, cols, &lists).ok().map(|(k, _)| k))
+}
+
 fn root_key_for(db: &Connection, cols: &Collections, lists: &View) -> Result<(String, i64)> {
     if let Some(r) = row_opt(db, &cols.playlists, ROOT)? {
         return Ok((ROOT.to_owned(), r));
@@ -398,14 +431,62 @@ fn audit(
         return Err(invalid("root container was read as a playlist"));
     }
     let mut index = PlaylistIndex::default();
-    let mut item_rows: BTreeMap<String, i64> = BTreeMap::new();
-    let mut st = db.prepare("SELECT key, rowid FROM database2 WHERE collection = ?1")?;
-    for pair in st.query_map([&cols.playlist_items], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })? {
-        let (k, v) = pair?;
-        item_rows.insert(k, v);
+    for key in snap.tracks.keys() {
+        if !facts.media_items.contains(key) {
+            index.missing_media_items.insert(key.clone());
+        }
     }
+    let mut item_rows: BTreeMap<String, i64> = BTreeMap::new();
+    {
+        let mut st = db.prepare("SELECT key, rowid FROM database2 WHERE collection = ?1")?;
+        for pair in st.query_map([&cols.playlist_items], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (k, v) = pair?;
+            item_rows.insert(k, v);
+        }
+    }
+    let mut media_item_rows: BTreeMap<String, i64> = BTreeMap::new();
+    {
+        let mut st = db.prepare("SELECT key, rowid FROM database2 WHERE collection = ?1")?;
+        for pair in st.query_map([&cols.media_items], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (k, v) = pair?;
+            media_item_rows.insert(k, v);
+        }
+    }
+    let mut item_media_edges: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    {
+        let mut st = db.prepare(
+            "SELECT src, CAST(dst AS INTEGER) FROM relationship_relationship WHERE name = 'mediaItemPlaylistItemMediaItem'",
+        )?;
+        for pair in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (src, dst) = pair?;
+            item_media_edges.entry(src).or_default().insert(dst);
+        }
+    }
+    let root_children: Option<BTreeSet<String>> = db
+        .query_row(
+            "SELECT data FROM database2 WHERE collection = ?1 AND key = ?2",
+            params![&cols.playlists, &root_key],
+            |r| r.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|b| crate::tsaf::decode(&b).ok())
+        .and_then(|d| {
+            d.root
+                .as_object()?
+                .get("childUUIDs")?
+                .as_items()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect::<BTreeSet<String>>()
+                })
+        });
 
     for (id, p) in &snap.playlists {
         let pl = row(db, &cols.playlists, id)?;
@@ -446,6 +527,24 @@ fn audit(
                     || label.as_deref().is_none_or(|l| l.trim() == p.name.trim());
                 if !items_ok || !name_ok {
                     index.inconsistent.insert(id.clone());
+                } else {
+                    let entries_linked = p.entries.iter().all(|e| {
+                        let Some(&item_rid) = item_rows.get(&e.occurrence_id) else {
+                            return false;
+                        };
+                        let Some(&media_rid) = media_item_rows.get(&e.track_native_id) else {
+                            return false;
+                        };
+                        item_media_edges
+                            .get(&item_rid)
+                            .is_some_and(|dsts| dsts.contains(&media_rid))
+                    });
+                    let is_top = parent.is_none() || parent == Some(&root_key);
+                    let in_root_children =
+                        !is_top || root_children.as_ref().is_none_or(|ch| ch.contains(id));
+                    if !entries_linked || !in_root_children {
+                        index.incomplete_playlists.insert(id.clone());
+                    }
                 }
             }
         } else {
@@ -542,6 +641,21 @@ pub fn diagnostics_summary(db: &Connection, cols: &Collections) -> String {
     } else {
         let _ = writeln!(out, "  {ROOT}: absent");
     }
+    let count_coll = |c: &str| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM database2 WHERE collection = ?1",
+            [c],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1)
+    };
+    let _ = writeln!(
+        out,
+        "  collection rows: mediaItems={}, mediaArtists={}, mediaAlbums={}",
+        count_coll(&cols.media_items),
+        count_coll(&cols.artists),
+        count_coll(&cols.albums),
+    );
     if let Ok(mut st) = db.prepare(
         "SELECT name, count(*) FROM relationship_relationship WHERE name LIKE 'mediaItemPlaylist%' GROUP BY name ORDER BY name",
     ) {
@@ -571,14 +685,20 @@ pub fn diagnostics_summary(db: &Connection, cols: &Collections) -> String {
 pub struct Changes {
     active: bool,
     has_name_index: bool,
+    invalidate_yap2: bool,
     playlists: BTreeSet<i64>,
     groups: BTreeSet<String>,
     items: BTreeSet<i64>,
+    locations: BTreeSet<i64>,
     edited_list_pages: BTreeSet<String>,
     added_list_pages: BTreeSet<String>,
 }
 
 impl Changes {
+    pub fn record_location(&mut self, rowid: i64) {
+        self.locations.insert(rowid);
+    }
+
     pub fn prepare(db: &Connection, cols: &Collections, ops: &[&Op]) -> Result<Self> {
         let mut out = Self::default();
         if ops
@@ -592,37 +712,48 @@ impl Changes {
         };
         out.active = true;
         out.has_name_index = schema.has_name_index;
+        out.invalidate_yap2 = true;
         let lists = View::read(db, LISTS)?;
         let items = View::read(db, ITEMS)?;
+        let collect_playlist_items = |out: &mut Self, id: &str| {
+            out.groups.insert(id.to_owned());
+            out.items
+                .extend(items.groups.get(id).into_iter().flatten().copied());
+            if let Ok(doc) = super::writer::playlist_doc(db, id) {
+                for (u, _) in super::writer::current_entries(db, id, &doc).unwrap_or_default() {
+                    if let Ok(Some(r)) = row_opt(db, &cols.playlist_items, &u) {
+                        out.items.insert(r);
+                    }
+                }
+            }
+        };
         for op in ops {
             match &op.action {
-                Action::UpdateCues { .. } | Action::CreatePlaylist { .. } => {}
+                Action::UpdateCues { .. }
+                | Action::CreatePlaylist { .. }
+                | Action::RegisterTrack { .. } => {}
+                Action::RenamePlaylist {
+                    playlist_native_id, ..
+                } => {
+                    out.playlists
+                        .insert(row(db, &cols.playlists, playlist_native_id)?);
+                }
                 Action::RepairPlaylist {
                     playlist_native_id, ..
                 }
-                | Action::RenamePlaylist {
+                | Action::SetPlaylistEntries {
                     playlist_native_id, ..
                 } => {
                     out.playlists
                         .insert(row(db, &cols.playlists, playlist_native_id)?);
-                }
-                Action::SetPlaylistEntries {
-                    playlist_native_id, ..
-                } => {
-                    out.playlists
-                        .insert(row(db, &cols.playlists, playlist_native_id)?);
-                    out.groups.insert(playlist_native_id.clone());
-                    out.items
-                        .extend(items.groups.get(playlist_native_id).into_iter().flatten());
+                    collect_playlist_items(&mut out, playlist_native_id);
                 }
                 Action::DeletePlaylist {
                     playlist_native_id, ..
                 } => {
                     let pl = row(db, &cols.playlists, playlist_native_id)?;
                     out.playlists.insert(pl);
-                    out.groups.insert(playlist_native_id.clone());
-                    out.items
-                        .extend(items.groups.get(playlist_native_id).into_iter().flatten());
+                    collect_playlist_items(&mut out, playlist_native_id);
                     if let Some(pk) = lists.rowid_page.get(&pl) {
                         out.edited_list_pages.insert(pk.clone());
                         if let Some(next) = lists.next_page(pk) {
@@ -655,22 +786,25 @@ impl Changes {
             (NAMES | "view_mediaItemPlaylistsView_map", [Value::Integer(id), ..]) => {
                 self.playlists.contains(id)
             }
+            (LOC_INDEX, [Value::Integer(id), ..]) => self.locations.contains(id),
+            ("yap2", [Value::Text(ext), Value::Text(key), ..]) => {
+                self.invalidate_yap2
+                    && key == "versionTag"
+                    && DERIVED_EXTENSIONS.contains(&ext.as_str())
+            }
             ("view_mediaItemPlaylistsView_page", [Value::Text(k), ..]) => {
                 self.added_list_pages.contains(k) || self.edited_list_pages.contains(k)
             }
             ("view_mediaItemPlaylistView_page", [_, Value::Text(g), ..]) => self.groups.contains(g),
             ("view_mediaItemPlaylistView_map", [Value::Integer(id), ..]) => self.items.contains(id),
-            (EDGES, [_, Value::Text(name), Value::Integer(src), Value::Integer(dst), ..]) => {
-                match name.as_str() {
-                    "mediaItemPlaylistParent" | "mediaItemPlaylistItem" => {
-                        self.playlists.contains(src)
-                    }
-                    "mediaItemPlaylistChild" | "mediaItemPlaylistItemPlaylist" => {
-                        self.playlists.contains(dst)
-                    }
-                    _ => false,
+            (EDGES, [_, Value::Text(name), Value::Integer(src), dst, ..]) => match name.as_str() {
+                "mediaItemPlaylistParent" | "mediaItemPlaylistItem" => self.playlists.contains(src),
+                "mediaItemPlaylistChild" | "mediaItemPlaylistItemPlaylist" => {
+                    matches!(dst, Value::Integer(d) if self.playlists.contains(d))
                 }
-            }
+                "mediaItemPlaylistItemMediaItem" => self.items.contains(src),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -682,6 +816,7 @@ impl Changes {
         ops: &[&Op],
         created: &BTreeMap<uuid::Uuid, String>,
         deleted_rowids: &BTreeMap<String, i64>,
+        touched: &mut BTreeSet<(String, String)>,
     ) -> Result<()> {
         if !self.active {
             return Ok(());
@@ -690,10 +825,11 @@ impl Changes {
         let mut items = View::read(db, ITEMS)?;
         let (root_key, _) = root_key_for(db, cols, &lists)?;
         let mut additions: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        let mut playlist_tree_changed = false;
 
         for op in ops {
             match &op.action {
-                Action::UpdateCues { .. } => continue,
+                Action::UpdateCues { .. } | Action::RegisterTrack { .. } => continue,
                 Action::RenamePlaylist {
                     playlist_native_id,
                     desired,
@@ -713,15 +849,22 @@ impl Changes {
                 Action::DeletePlaylist {
                     playlist_native_id, ..
                 } => {
+                    playlist_tree_changed = true;
                     let pl = *deleted_rowids
                         .get(playlist_native_id)
                         .ok_or_else(|| invalid("missing deleted playlist rowid"))?;
                     self.playlists.insert(pl);
                     self.groups.insert(playlist_native_id.clone());
-                    let touched = lists.remove_rowid(db, LISTS, pl)?;
-                    self.edited_list_pages.extend(touched);
+                    let touched_pages = lists.remove_rowid(db, LISTS, pl)?;
+                    self.edited_list_pages.extend(touched_pages);
                     let removed_items = items.clear_group(db, ITEMS, playlist_native_id)?;
-                    self.items.extend(removed_items);
+                    for old in &removed_items {
+                        self.items.insert(*old);
+                        db.execute(
+                            "DELETE FROM relationship_relationship WHERE name = 'mediaItemPlaylistItemMediaItem' AND src = ?1",
+                            [old],
+                        )?;
+                    }
                     if self.has_name_index {
                         db.execute(&format!(r#"DELETE FROM "{NAMES}" WHERE rowid = ?1"#), [pl])?;
                     }
@@ -736,14 +879,15 @@ impl Changes {
                 Action::MovePlaylist {
                     playlist_native_id, ..
                 } => {
+                    playlist_tree_changed = true;
                     let pl = row(db, &cols.playlists, playlist_native_id)?;
                     let doc = super::writer::playlist_doc(db, playlist_native_id)?;
                     let obj = doc.root.as_object().unwrap();
                     let new_parent = obj.str("parentUUID").unwrap_or(&root_key);
                     let new_parent_row = row(db, &cols.playlists, new_parent)?;
                     self.playlists.insert(pl);
-                    let touched = lists.remove_rowid(db, LISTS, pl)?;
-                    self.edited_list_pages.extend(touched);
+                    let touched_pages = lists.remove_rowid(db, LISTS, pl)?;
+                    self.edited_list_pages.extend(touched_pages);
                     db.execute(
                         "DELETE FROM relationship_relationship WHERE \
                          (name = 'mediaItemPlaylistParent' AND src = ?1) OR \
@@ -758,17 +902,24 @@ impl Changes {
                 Action::CreatePlaylist { canonical, .. }
                 | Action::RepairPlaylist { canonical, .. }
                 | Action::SetPlaylistEntries { canonical, .. } => {
-                    let (id, add) = match &op.action {
-                        Action::CreatePlaylist { .. } => (&created[canonical], true),
+                    playlist_tree_changed = true;
+                    let id = match &op.action {
+                        Action::CreatePlaylist { .. } => &created[canonical],
                         Action::RepairPlaylist {
                             playlist_native_id, ..
-                        } => (playlist_native_id, true),
-                        Action::SetPlaylistEntries {
+                        }
+                        | Action::SetPlaylistEntries {
                             playlist_native_id, ..
-                        } => (playlist_native_id, false),
+                        } => playlist_native_id,
                         _ => unreachable!(),
                     };
                     let pl = row(db, &cols.playlists, id)?;
+                    let add = match &op.action {
+                        Action::CreatePlaylist { .. } => true,
+                        Action::RepairPlaylist { .. } => !lists.membership.contains_key(&pl),
+                        Action::SetPlaylistEntries { .. } => false,
+                        _ => unreachable!(),
+                    };
                     let doc = super::writer::playlist_doc(db, id)?;
                     let obj = doc.root.as_object().unwrap();
                     if obj.str("uuid") != Some(id.as_str())
@@ -816,17 +967,21 @@ impl Changes {
                             db.execute(
                                 "DELETE FROM relationship_relationship WHERE \
                                  (name = 'mediaItemPlaylistItem' AND src = ?1 AND dst = ?2) OR \
-                                 (name = 'mediaItemPlaylistItemPlaylist' AND src = ?2 AND dst = ?1)",
+                                 (name = 'mediaItemPlaylistItemPlaylist' AND src = ?2 AND dst = ?1) OR \
+                                 (name = 'mediaItemPlaylistItemMediaItem' AND src = ?2)",
                                 params![pl, old],
                             )?;
                         }
                     }
                     self.groups.insert(id.clone());
                     let mut members = Vec::new();
-                    for (key, _) in super::writer::current_entries(db, id, &doc)? {
+                    for (key, track_key) in super::writer::current_entries(db, id, &doc)? {
                         let item = row(db, &cols.playlist_items, &key)?;
                         edge(db, "mediaItemPlaylistItem", pl, item, 2)?;
                         edge(db, "mediaItemPlaylistItemPlaylist", item, pl, 4)?;
+                        if let Some(media_row) = row_opt(db, &cols.media_items, &track_key)? {
+                            edge(db, "mediaItemPlaylistItemMediaItem", item, media_row, 4)?;
+                        }
                         members.push(item);
                         self.items.insert(item);
                     }
@@ -839,8 +994,91 @@ impl Changes {
             let added = lists.append(db, LISTS, &group, &ids)?;
             self.added_list_pages.extend(added);
         }
+        if playlist_tree_changed {
+            sync_root_children(db, cols, &root_key, &lists, deleted_rowids, touched)?;
+        }
+        if self.invalidate_yap2 && has_table(db, "yap2")? {
+            for ext in DERIVED_EXTENSIONS {
+                db.execute(
+                    "UPDATE yap2 SET data = '0' WHERE extension = ?1 AND key = 'versionTag'",
+                    [ext],
+                )?;
+            }
+        }
         Ok(())
     }
+}
+
+/// Keep `mediaItemPlaylist-root.childUUIDs` in sync with all top-level playlists
+/// so djay Pro preserves every playlist when YapDatabase rebuilds views on launch.
+fn sync_root_children(
+    db: &Connection,
+    cols: &Collections,
+    root_key: &str,
+    lists: &View,
+    deleted_rowids: &BTreeMap<String, i64>,
+    touched: &mut BTreeSet<(String, String)>,
+) -> Result<()> {
+    let Some(mut doc) = super::writer::load_doc_opt(db, &cols.playlists, root_key)? else {
+        return Ok(());
+    };
+    let Some(obj) = doc.root.as_object_mut() else {
+        return Ok(());
+    };
+    if obj.class != "ADCMediaItemPlaylist" {
+        return Ok(());
+    }
+    let mut listed_keys: Vec<String> = Vec::new();
+    let mut listed_set: BTreeSet<String> = BTreeSet::new();
+    if let Some(rids) = lists.groups.get(root_key) {
+        for &rid in rids {
+            if let Some(k) = db
+                .query_row(
+                    "SELECT key FROM database2 WHERE rowid = ?1 AND collection = ?2",
+                    params![rid, &cols.playlists],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                if listed_set.insert(k.clone()) {
+                    listed_keys.push(k);
+                }
+            }
+        }
+    }
+    let existing_tag = match obj.get("childUUIDs") {
+        Some(crate::tsaf::Value::Array { tag, .. }) => *tag,
+        _ => 0x0c,
+    };
+    let mut merged: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    if let Some(existing) = obj.get("childUUIDs").and_then(|v| v.as_items()) {
+        for v in existing {
+            if let Some(u) = v.as_str() {
+                if !deleted_rowids.contains_key(u)
+                    && (listed_set.contains(u) || row_opt(db, &cols.playlists, u)?.is_some())
+                    && seen.insert(u.to_string())
+                {
+                    merged.push(u.to_string());
+                }
+            }
+        }
+    }
+    for k in listed_keys {
+        if seen.insert(k.clone()) {
+            merged.push(k);
+        }
+    }
+    obj.set(
+        "childUUIDs",
+        crate::tsaf::Value::Array {
+            tag: existing_tag,
+            items: merged.into_iter().map(crate::tsaf::Value::Str).collect(),
+        },
+    );
+    super::writer::store_doc(db, &cols.playlists, root_key, &doc)?;
+    touched.insert((cols.playlists.clone(), root_key.to_string()));
+    Ok(())
 }
 
 fn edge(db: &Connection, name: &str, src: i64, dst: i64, rules: i64) -> Result<()> {

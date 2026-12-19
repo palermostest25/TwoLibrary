@@ -149,6 +149,16 @@ pub struct PlaylistIndex {
     pub problem: Option<String>,
     pub unlisted: std::collections::BTreeSet<String>,
     pub inconsistent: std::collections::BTreeSet<String>,
+    /// Track native IDs that exist in auxiliary records (titleID / location /
+    /// userData) without a collection record (`mediaItems`), so playlist rows
+    /// pointing at them render blank in djay Pro until materialized.
+    #[serde(default)]
+    pub missing_media_items: std::collections::BTreeSet<String>,
+    /// Listed playlists whose items lack `mediaItems` rows, missing track
+    /// edges (`mediaItemPlaylistItemMediaItem`), or missing root `childUUIDs`
+    /// entries, causing blank rows or lost items on view rebuild.
+    #[serde(default)]
+    pub incomplete_playlists: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

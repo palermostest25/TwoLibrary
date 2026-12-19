@@ -375,6 +375,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_op_statuses(
+        &mut self,
+        plan_id: &str,
+        updates: &[(&str, &str, Option<&str>)],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = tx.prepare(
+                "UPDATE pending_ops SET status=?3, detail=?4 WHERE plan_id=?1 AND op_id=?2",
+            )?;
+            for (op_id, status, detail) in updates {
+                st.execute(params![plan_id, op_id, status, detail])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn open_conflicts(&self) -> Result<Vec<StoredConflict>> {
         let mut st = self.conn.prepare("SELECT json, plan_id, status, resolution FROM conflict_records WHERE status = 'open' ORDER BY updated_at")?;
         let v = st

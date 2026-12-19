@@ -25,6 +25,10 @@ use twolibrary_core::model::{
 use twolibrary_core::paths::normalize_location;
 use twolibrary_platform::sqlite::{has_table, schema_fingerprint, table_columns, DbError};
 
+pub const MEDIA_ITEMS: &str = "mediaItems";
+pub const ARTISTS: &str = "mediaArtists";
+pub const ALBUMS: &str = "mediaAlbums";
+pub const GENRES: &str = "mediaGenres";
 pub const TITLE_IDS: &str = "mediaItemTitleIDs";
 pub const LOCATIONS: [&str; 3] = [
     "localMediaItemLocations",
@@ -65,6 +69,8 @@ pub struct RecordFacts {
     /// Track keys whose user-data record exists and re-encodes byte-exactly.
     pub editable_user_data: BTreeSet<String>,
     pub user_data_present: BTreeSet<String>,
+    /// Track keys that have a collection record in `mediaItems` (`ADCMediaItem`).
+    pub media_items: BTreeSet<String>,
     /// Playlist uuid -> raw parentUUID (may reference a root container).
     pub raw_parent: BTreeMap<String, String>,
     /// YapDatabase extensions registered in `yap2` (views, indexes, ...).
@@ -174,6 +180,10 @@ pub fn cues_of(doc: &tsaf::Document) -> Option<Vec<Cue>> {
 /// so collections are recognised by the class of the records they hold.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Collections {
+    pub media_items: String,
+    pub artists: String,
+    pub albums: String,
+    pub genres: String,
     pub title_ids: Vec<String>,
     pub locations: Vec<String>,
     pub analyzed: Vec<String>,
@@ -187,6 +197,10 @@ pub struct Collections {
 impl Default for Collections {
     fn default() -> Self {
         Collections {
+            media_items: MEDIA_ITEMS.into(),
+            artists: ARTISTS.into(),
+            albums: ALBUMS.into(),
+            genres: GENRES.into(),
             title_ids: vec![TITLE_IDS.into()],
             locations: LOCATIONS.iter().map(|s| s.to_string()).collect(),
             analyzed: vec![ANALYZED.into()],
@@ -208,10 +222,28 @@ impl Collections {
             .map(|s| s.as_str())
             .unwrap_or(TITLE_IDS)
     }
+
+    /// The collection local file locations are created in.
+    pub fn local_locations_primary(&self) -> &str {
+        self.locations
+            .iter()
+            .find(|c| *c == "localMediaItemLocations")
+            .or_else(|| {
+                self.locations
+                    .iter()
+                    .find(|c| c.to_ascii_lowercase().contains("local"))
+            })
+            .map(|s| s.as_str())
+            .unwrap_or("localMediaItemLocations")
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Role {
+    MediaItem,
+    Artist,
+    Album,
+    Genre,
     TitleId,
     Location,
     Analyzed,
@@ -234,6 +266,14 @@ fn role_of(class: &str) -> Option<Role> {
         Some(Role::UserData)
     } else if c.contains("Analyzed") || c.contains("Analysis") {
         Some(Role::Analyzed)
+    } else if c == "ADCMediaItem" || (c.ends_with("MediaItem") && !c.contains("ContentPack")) {
+        Some(Role::MediaItem)
+    } else if c.ends_with("MediaArtist") {
+        Some(Role::Artist)
+    } else if c.ends_with("MediaAlbum") {
+        Some(Role::Album)
+    } else if c.ends_with("MediaGenre") {
+        Some(Role::Genre)
     } else {
         None
     }
@@ -241,6 +281,10 @@ fn role_of(class: &str) -> Option<Role> {
 
 fn role_by_name(coll: &str) -> Option<Role> {
     match coll {
+        MEDIA_ITEMS => Some(Role::MediaItem),
+        ARTISTS => Some(Role::Artist),
+        ALBUMS => Some(Role::Album),
+        GENRES => Some(Role::Genre),
         TITLE_IDS => Some(Role::TitleId),
         ANALYZED => Some(Role::Analyzed),
         PLAYLISTS => Some(Role::Playlist),
@@ -302,6 +346,10 @@ pub fn detect_collections(conn: &Connection) -> rusqlite::Result<Collections> {
         })
         .unwrap_or_else(|| preferred.to_string())
     };
+    c.media_items = pick(by_role.get(&(Role::MediaItem as u8)), MEDIA_ITEMS);
+    c.artists = pick(by_role.get(&(Role::Artist as u8)), ARTISTS);
+    c.albums = pick(by_role.get(&(Role::Album as u8)), ALBUMS);
+    c.genres = pick(by_role.get(&(Role::Genre as u8)), GENRES);
     c.playlists = pick(by_role.get(&(Role::Playlist as u8)), PLAYLISTS);
     c.playlist_items = pick(by_role.get(&(Role::PlaylistItem as u8)), PLAYLIST_ITEMS);
     c.user_data = pick(by_role.get(&(Role::UserData as u8)), USER_DATA);
@@ -447,13 +495,16 @@ fn gather(v: &Value, g: &mut Gathered, depth: usize) {
                 return;
             }
             let is_title = o.class.ends_with("TitleID") || o.class.ends_with("TitleId");
+            let is_media_item = o.class == "ADCMediaItem"
+                || (o.class.ends_with("MediaItem") && !o.class.contains("ContentPack"));
             let s = |k: &str| {
                 o.str(k)
                     .map(str::trim)
                     .filter(|x| !x.is_empty())
                     .map(String::from)
             };
-            if is_title || (o.get("title").is_some() && o.get("artist").is_some()) {
+            if is_title || is_media_item || (o.get("title").is_some() && o.get("artist").is_some())
+            {
                 if g.title.is_none() {
                     g.title = s("title");
                 }
@@ -506,11 +557,42 @@ pub(crate) fn read_current(
         }
     };
 
-    // Tracks: every title, location and user-data record contributes what it
-    // knows about its key (title, artist, length, file location).
+    // Entity name maps (`mediaArtists`, `mediaAlbums`) used by `ADCMediaItem`.
+    let mut artist_names: HashMap<String, String> = HashMap::new();
+    let mut album_names: HashMap<String, String> = HashMap::new();
+    for (coll, map) in [
+        (&cols.artists, &mut artist_names),
+        (&cols.albums, &mut album_names),
+    ] {
+        for (key, b) in rows(conn, coll)? {
+            if let Ok(d) = tsaf::decode(&b) {
+                if let Some(name) = d
+                    .root
+                    .as_object()
+                    .and_then(|o| o.str("name"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    map.insert(key, name.to_string());
+                }
+            }
+        }
+    }
+
+    // Track keys that have an actual collection record in `mediaItems`.
+    {
+        let mut st = conn.prepare("SELECT key FROM database2 WHERE collection = ?1")?;
+        for key in st.query_map([&cols.media_items], |r| r.get::<_, String>(0))? {
+            facts.media_items.insert(key?);
+        }
+    }
+
+    // Tracks: every mediaItem, title, location and user-data record contributes
+    // what it knows about its key (title, artist, album, length, file location).
     let mut gathered: BTreeMap<String, Gathered> = BTreeMap::new();
     let mut identity: BTreeSet<String> = BTreeSet::new();
     let mut sources: Vec<(String, bool)> = Vec::new();
+    sources.push((cols.media_items.clone(), true));
     for c in &cols.title_ids {
         sources.push((c.clone(), true));
     }
@@ -534,6 +616,27 @@ pub(crate) fn read_current(
         for (key, b, meta) in rows {
             let g = gathered.entry(key.clone()).or_default();
             if let Some(d) = decode(coll, &key, &b) {
+                if *coll == cols.media_items {
+                    if let Some(o) = d.root.as_object() {
+                        if g.artist.is_none() {
+                            if let Some(ids) = o.get("artistUUIDs").and_then(|v| v.as_items()) {
+                                let names: Vec<&str> = ids
+                                    .iter()
+                                    .filter_map(|v| v.as_str())
+                                    .filter_map(|u| artist_names.get(u).map(String::as_str))
+                                    .collect();
+                                if !names.is_empty() {
+                                    g.artist = Some(names.join(", "));
+                                }
+                            }
+                        }
+                        if g.album.is_none() {
+                            if let Some(a) = o.str("albumUUID").and_then(|u| album_names.get(u)) {
+                                g.album = Some(a.clone());
+                            }
+                        }
+                    }
+                }
                 gather(&d.root, g, 0);
             }
             if let Some(m) = meta.filter(|m| !m.is_empty()) {
@@ -829,20 +932,24 @@ pub(crate) fn read_current(
             "{bad} records could not be decoded and were skipped (library treated as partial)"
         ));
     }
+    snap.tracks = tracks;
+    snap.cues = cues;
     snap.playlist_index = crate::index::inspect(conn, &snap, &facts);
     if let Some(index) = &snap.playlist_index {
         if let Some(reason) = &index.problem {
             snap.warnings.push(reason.clone());
-        } else if !index.unlisted.is_empty() || !index.inconsistent.is_empty() {
+        } else if !index.unlisted.is_empty()
+            || !index.inconsistent.is_empty()
+            || !index.incomplete_playlists.is_empty()
+        {
             snap.warnings.push(format!(
-                "djay playlist browser: {} unlisted, {} with inconsistent links",
+                "djay playlist browser: {} unlisted, {} needing media links, {} with inconsistent links",
                 index.unlisted.len(),
+                index.incomplete_playlists.len(),
                 index.inconsistent.len()
             ));
         }
     }
-    snap.tracks = tracks;
-    snap.cues = cues;
     snap.seal();
     Ok(DjayRead {
         snapshot: snap,

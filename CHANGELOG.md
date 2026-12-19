@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0
+
+- **Import local rekordbox tracks into djay Pro (no more partial playlists).**
+  Previously TwoLibrary could only place tracks already present in djay Pro into
+  djay playlists, silently dropping every rekordbox-only local track (for
+  example turning an 80-track Breakbeat playlist into 6 songs). TwoLibrary now
+  registers missing local rekordbox tracks directly into djay Pro's collection
+  (`mediaItems`, `mediaArtists`, `mediaAlbums`, `mediaItemTitleIDs`,
+  `localMediaItemLocations`, and `secondaryIndex_mediaItemLocationIndex`) so
+  playlists and hot cues sync in full in one pass. Streaming-only tracks without
+  local files continue to stay out without blocking the rest of the playlist.
+- **Fix blank song rows in djay Pro playlists.** djay Pro renders each playlist
+  row by following a `mediaItemPlaylistItemMediaItem` relationship edge from the
+  playlist entry to an `ADCMediaItem` row in `mediaItems`. Tracks loaded from
+  Finder/rekordbox can exist in `mediaItemTitleIDs` and
+  `localMediaItemLocations` without a `mediaItems` record, which caused playlists
+  written by 0.5.0 to display blank rows. TwoLibrary now:
+  - reads `mediaItems`, `mediaArtists`, `mediaAlbums`, and `mediaGenres`,
+  - creates `mediaItems` rows for any local playlist track missing one (preserving
+    existing `mediaItemTitleIDs` and macOS `urlBookmarkData` bookmarks),
+  - writes `mediaItemPlaylistItemMediaItem` edges alongside playlist item edges,
+  - keeps `mediaItemPlaylist-root.childUUIDs` updated while preserving existing
+    children, and
+  - resets `yap2` `versionTag` to `'0'` for derived djay views and indexes
+    (`mediaItemsView`, `mediaView`, `searchIndex`, `relationship`, etc., leaving
+    `cloudKit` untouched) so djay Pro rebuilds All Music, search, and playlist
+    views cleanly on next launch.
+- **Automatic healing for playlists written by 0.5.0.** Existing listed playlists
+  whose entries lack `mediaItems` rows or `mediaItemPlaylistItemMediaItem` edges
+  are automatically detected, populated with missing local rekordbox tracks, and
+  re-linked in place on the next Sync.
+- **Bug fixes & performance.** Fixed `DeletePlaylist` falsely flagging top-level
+  playlists as having children when `mediaItemPlaylist-root.childUUIDs` listed
+  them, ensured local file locations never fall back to
+  `globalMediaItemLocations`, and batched state DB status updates into a single
+  SQLite transaction for large track imports.
+
 ## 0.5.0
 
 - **djay Pro playlists actually appear in djay Pro.** Writing playlists to djay

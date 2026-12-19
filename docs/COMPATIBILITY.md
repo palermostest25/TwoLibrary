@@ -30,7 +30,7 @@ memory cues stay unavailable because they are not implemented.
 | Cue labels / colours | Labels pending; colours only within the same palette | Same |
 | Playlist entries, rename | Implemented, pending validation | Implemented, pending validation |
 | Playlist create / delete / move | **Unavailable** (needs `masterPlaylists6.xml` maintenance) | Implemented for static playlists, pending validation; folders read-only |
-| New track registration | Unavailable (shown as unmatched; import in the app) | Unavailable |
+| New track registration | Unavailable (shown as unmatched; import in the app) | Implemented for local files (`mediaItems`, `mediaArtists`, `mediaAlbums`, `mediaItemTitleIDs`, `localMediaItemLocations`, `secondaryIndex_mediaItemLocationIndex`), pending validation |
 | Smart playlists | Read-only (excluded from sync) | Not detected |
 | Streaming tracks | Reference only | Reference only |
 | BPM, key, grids, waveforms, stems, analysis | Never synchronised or touched | Never synchronised or touched |
@@ -48,11 +48,14 @@ memory cues stay unavailable because they are not implemented.
   `crates/djay/src/library.rs`.
 - **H-DJ-2**: djay displays playlists from YapDatabase extension tables
   (`view_mediaItemPlaylistsView`, `view_mediaItemPlaylistView`,
-  `secondaryIndex_mediaItemPlaylistIndex`, `relationship_relationship`).
-  From 0.5.0 on, TwoLibrary audits those tables on read, updates them
-  atomically when writing or repairing playlists, increments `yap2`'s
-  `snapshot` counter, and refuses playlist writes if the extension layout is
-  unrecognised.
+  `secondaryIndex_mediaItemPlaylistIndex`, `relationship_relationship`) and
+  renders each playlist row via `mediaItemPlaylistItemMediaItem` edges into
+  `mediaItems` (`ADCMediaItem`). From 0.6.0 on, TwoLibrary audits both the
+  browser views and `mediaItems` / `mediaItemPlaylistItemMediaItem` links,
+  registers local rekordbox tracks into `mediaItems` + locations, updates
+  `mediaItemPlaylist-root.childUUIDs`, resets `yap2` `versionTag` for derived
+  views/indexes so djay rebuilds them on launch, increments `yap2`'s `snapshot`
+  counter, and refuses playlist writes if the extension layout is unrecognised.
 - **H-DJ-3**: `ADCCuePoint.number` 0–7 = pads 1–8 and `endTime` > `time` is a
   hot loop; `colorIndex` palette unknown.
 

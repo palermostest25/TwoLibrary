@@ -66,6 +66,26 @@ pub struct CueChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    /// Ensure a local track exists in the target app's collection (`mediaItems`
+    /// + location + titleID in djay Pro) so playlists and cues can reference it.
+    RegisterTrack {
+        canonical: Uuid,
+        /// Source native track key on the other side, when known.
+        #[serde(default)]
+        source_native_id: Option<String>,
+        /// Target native key (existing key when materializing a missing
+        /// `mediaItems` record, or deterministic 32-hex key for a new track).
+        target_native_id: String,
+        /// True when the track already existed on this side (e.g. in
+        /// `mediaItemTitleIDs`) and only needed its `mediaItems` collection row.
+        #[serde(default)]
+        materialize_only: bool,
+        title: String,
+        artist: Option<String>,
+        album: Option<String>,
+        duration_ms: Option<u64>,
+        local_path: Option<String>,
+    },
     /// Change some cue slots of one existing track.
     UpdateCues {
         track_native_id: String,
@@ -117,6 +137,22 @@ pub enum Action {
 impl Action {
     pub fn summary(&self) -> String {
         match self {
+            Action::RegisterTrack {
+                title,
+                artist,
+                materialize_only,
+                ..
+            } => {
+                let name = match artist.as_deref().filter(|a| !a.is_empty()) {
+                    Some(a) => format!("{a} – {title}"),
+                    None => title.clone(),
+                };
+                if *materialize_only {
+                    format!("Add collection entry for {name}")
+                } else {
+                    format!("Import {name}")
+                }
+            }
             Action::UpdateCues {
                 track_native_id,
                 changes,

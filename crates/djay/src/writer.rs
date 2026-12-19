@@ -52,6 +52,8 @@ pub struct DjayApplied {
     pub skipped: Vec<(String, String)>,
     /// Native ids of playlists created, by canonical id.
     pub created: BTreeMap<Uuid, String>,
+    /// Native ids of tracks registered/materialized, by canonical id.
+    pub registered: BTreeMap<Uuid, String>,
 }
 
 thread_local! {
@@ -90,6 +92,31 @@ fn load_doc(conn: &Connection, coll: &str, key: &str) -> Result<Option<Document>
             Ok(Some(tsaf::decode(&b).map_err(|e| pre(e.to_string()))?))
         }
     }
+}
+
+pub(crate) fn load_doc_opt(
+    conn: &Connection,
+    coll: &str,
+    key: &str,
+) -> Result<Option<Document>, TxnError> {
+    match load(conn, coll, key)? {
+        None => Ok(None),
+        Some(b) => {
+            if !tsaf::is_canonical(&b) {
+                return Ok(None);
+            }
+            Ok(tsaf::decode(&b).ok())
+        }
+    }
+}
+
+pub(crate) fn store_doc(
+    conn: &Connection,
+    coll: &str,
+    key: &str,
+    doc: &Document,
+) -> Result<(), TxnError> {
+    store(conn, coll, key, doc)
 }
 
 fn store(conn: &Connection, coll: &str, key: &str, doc: &Document) -> Result<(), TxnError> {
@@ -377,6 +404,269 @@ fn item_doc(uuid: &str, playlist: &str, track: &str) -> Document {
     }
 }
 
+fn content_type_for(path: Option<&str>) -> &'static str {
+    let ext = path
+        .and_then(|p| p.rsplit('.').next())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("mp3") => "public.mp3",
+        Some("wav") => "com.microsoft.waveform-audio",
+        Some("aif" | "aiff") => "public.aiff-audio",
+        Some("flac") => "org.xiph.flac",
+        Some("m4a" | "alac" | "mp4") => "public.mpeg-4-audio",
+        Some("aac") => "public.aac-audio",
+        Some("ogg" | "opus") => "org.xiph.ogg",
+        Some("wma") => "com.microsoft.windows-media-wma",
+        _ => "public.audio",
+    }
+}
+
+fn cf_now_bits() -> u64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() - 978_307_200.0)
+        .unwrap_or(0.0);
+    secs.to_bits()
+}
+
+fn load_named_entities(
+    conn: &Connection,
+    coll: &str,
+) -> Result<BTreeMap<String, String>, TxnError> {
+    let mut map = BTreeMap::new();
+    let mut st = conn.prepare("SELECT key, data FROM database2 WHERE collection = ?1")?;
+    let rows = st.query_map([coll], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+        ))
+    })?;
+    for row in rows {
+        let (key, data) = row?;
+        if let Ok(doc) = tsaf::decode(&data) {
+            if let Some(name) = doc
+                .root
+                .as_object()
+                .and_then(|o| o.str("name"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                map.entry(name.to_string()).or_insert(key);
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn ensure_entity(
+    conn: &Connection,
+    coll: &str,
+    class: &str,
+    name: &str,
+    cache: &mut BTreeMap<String, String>,
+    touched: &mut BTreeSet<(String, String)>,
+) -> Result<String, TxnError> {
+    let trimmed = name.trim();
+    if let Some(existing) = cache.get(trimmed) {
+        return Ok(existing.clone());
+    }
+    let id = new_uuid();
+    let doc = Document {
+        version: (3, 3),
+        root: Value::Object(Object {
+            class: class.into(),
+            fields: vec![
+                (Some("uuid".into()), Value::Str(id.clone())),
+                (Some("name".into()), Value::Str(trimmed.to_string())),
+            ],
+        }),
+    };
+    store(conn, coll, &id, &doc)?;
+    touched.insert((coll.to_string(), id.clone()));
+    cache.insert(trimmed.to_string(), id.clone());
+    Ok(id)
+}
+
+fn build_title_id_value(
+    key: &str,
+    title: &str,
+    artist: Option<&str>,
+    duration_ms: Option<u64>,
+) -> Value {
+    let mut fields = vec![
+        (Some("uuid".into()), Value::Str(key.into())),
+        (Some("title".into()), Value::Str(title.into())),
+    ];
+    if let Some(a) = artist.map(str::trim).filter(|s| !s.is_empty()) {
+        fields.push((Some("artist".into()), Value::Str(a.into())));
+    }
+    if let Some(ms) = duration_ms.filter(|&m| m > 0) {
+        fields.push((
+            Some("duration".into()),
+            Value::f32((ms as f64 / 1000.0) as f32),
+        ));
+    }
+    Value::Object(Object {
+        class: "ADCMediaItemTitleID".into(),
+        fields,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_track(
+    conn: &Connection,
+    key: &str,
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+    duration_ms: Option<u64>,
+    local_path: Option<&str>,
+    touched: &mut BTreeSet<(String, String)>,
+    index: &mut crate::index::Changes,
+    artist_cache: &mut BTreeMap<String, String>,
+    album_cache: &mut BTreeMap<String, String>,
+) -> Result<(), TxnError> {
+    let c = cols();
+
+    // 1. Preserve an existing `ADCMediaItemTitleID` when present, or create one.
+    let mut existing_title_id = None;
+    let mut has_title_record = false;
+    for coll in &c.title_ids {
+        if let Some(b) = load(conn, coll, key)? {
+            has_title_record = true;
+            if let Ok(doc) = tsaf::decode(&b) {
+                if doc
+                    .root
+                    .as_object()
+                    .is_some_and(|o| o.class == "ADCMediaItemTitleID")
+                    && tsaf::encode(&doc).is_ok()
+                {
+                    existing_title_id = Some(doc.root);
+                }
+            }
+            break;
+        }
+    }
+    let title_id_val =
+        existing_title_id.unwrap_or_else(|| build_title_id_value(key, title, artist, duration_ms));
+    if !has_title_record {
+        let primary = c.title_primary().to_string();
+        let doc = Document {
+            version: (3, 3),
+            root: title_id_val.clone(),
+        };
+        store(conn, &primary, key, &doc)?;
+        touched.insert((primary, key.to_string()));
+    }
+
+    // 2. Create `ADCMediaItem` in `mediaItems` if absent.
+    if load(conn, &c.media_items, key)?.is_none() {
+        let mut fields = vec![
+            (Some("uuid".into()), Value::Str(key.into())),
+            (Some("titleID".into()), title_id_val.clone()),
+            (Some("title".into()), Value::Str(title.into())),
+        ];
+        if let Some(a) = artist.map(str::trim).filter(|s| !s.is_empty()) {
+            let aid = ensure_entity(conn, &c.artists, "ADCMediaArtist", a, artist_cache, touched)?;
+            fields.push((
+                Some("artistUUIDs".into()),
+                Value::Array {
+                    tag: 0x0b,
+                    items: vec![Value::Str(aid)],
+                },
+            ));
+        }
+        if let Some(al) = album.map(str::trim).filter(|s| !s.is_empty()) {
+            let alid = ensure_entity(conn, &c.albums, "ADCMediaAlbum", al, album_cache, touched)?;
+            fields.push((Some("albumUUID".into()), Value::Str(alid)));
+        }
+        fields.push((Some("originSourceID".into()), Value::Str("file".into())));
+        fields.push((
+            Some("contentType".into()),
+            Value::Str(content_type_for(local_path).into()),
+        ));
+        if let Some(ms) = duration_ms.filter(|&m| m > 0) {
+            fields.push((
+                Some("duration".into()),
+                Value::f32((ms as f64 / 1000.0) as f32),
+            ));
+        }
+        fields.push((Some("addedDate".into()), Value::Date(cf_now_bits())));
+        let doc = Document {
+            version: (3, 3),
+            root: Value::Object(Object {
+                class: "ADCMediaItem".into(),
+                fields,
+            }),
+        };
+        store(conn, &c.media_items, key, &doc)?;
+        touched.insert((c.media_items.clone(), key.to_string()));
+    }
+
+    // 3. Create `localMediaItemLocations` (and location filename index) only
+    //    when no location record exists yet, preserving any macOS bookmark.
+    let mut has_location = false;
+    for coll in &c.locations {
+        if load(conn, coll, key)?.is_some() {
+            has_location = true;
+            break;
+        }
+    }
+    if !has_location {
+        if let Some(path) = local_path {
+            let loc_coll = c.local_locations_primary().to_string();
+            let file_url = twolibrary_core::paths::to_djay_file_url(path);
+            let loc_doc = Document {
+                version: (3, 3),
+                root: Value::Object(Object {
+                    class: "ADCMediaItemLocation".into(),
+                    fields: vec![
+                        (Some("uuid".into()), Value::Str(key.into())),
+                        (
+                            Some("titleIDs".into()),
+                            Value::Array {
+                                tag: 0x0b,
+                                items: vec![title_id_val],
+                            },
+                        ),
+                        (
+                            Some("sourceURIs".into()),
+                            Value::Array {
+                                tag: 0x0b,
+                                items: vec![Value::Url(file_url)],
+                            },
+                        ),
+                    ],
+                }),
+            };
+            store(conn, &loc_coll, key, &loc_doc)?;
+            touched.insert((loc_coll.clone(), key.to_string()));
+            if twolibrary_platform::sqlite::has_table(conn, crate::index::LOC_INDEX)? {
+                let idx_cols =
+                    twolibrary_platform::sqlite::table_columns(conn, crate::index::LOC_INDEX)?;
+                if idx_cols.iter().any(|x| x == "rowid") && idx_cols.iter().any(|x| x == "fileName")
+                {
+                    let loc_rowid: i64 = conn.query_row(
+                        "SELECT rowid FROM database2 WHERE collection = ?1 AND key = ?2",
+                        params![loc_coll, key],
+                        |r| r.get(0),
+                    )?;
+                    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                    conn.execute(
+                        &format!(
+                            r#"INSERT INTO "{}"(rowid, fileName) VALUES(?1, ?2) ON CONFLICT(rowid) DO UPDATE SET fileName = excluded.fileName"#,
+                            crate::index::LOC_INDEX
+                        ),
+                        params![loc_rowid, file_name],
+                    )?;
+                    index.record_location(loc_rowid);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn set_entries(
     conn: &Connection,
     id: &str,
@@ -394,7 +684,8 @@ fn set_entries(
     }
     for t in desired {
         let c = cols();
-        let mut known = load(conn, &c.user_data, t)?.is_some();
+        let mut known =
+            load(conn, &c.media_items, t)?.is_some() || load(conn, &c.user_data, t)?.is_some();
         for coll in c.title_ids.iter().chain(c.locations.iter()) {
             known = known || load(conn, coll, t)?.is_some();
         }
@@ -441,12 +732,24 @@ fn set_entries(
 /// Native ids the plan touches, for the unrelated-data digest.
 fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, String)>, TxnError> {
     let mut t = BTreeSet::new();
+    let c = cols();
+    let mut touches_playlist_tree = false;
     for op in ops {
         match &op.action {
+            Action::RegisterTrack {
+                target_native_id, ..
+            } => {
+                t.insert((c.media_items.clone(), target_native_id.clone()));
+                t.insert((c.title_primary().to_string(), target_native_id.clone()));
+                t.insert((
+                    c.local_locations_primary().to_string(),
+                    target_native_id.clone(),
+                ));
+            }
             Action::UpdateCues {
                 track_native_id, ..
             } => {
-                t.insert((cols().user_data, track_native_id.clone()));
+                t.insert((c.user_data.clone(), track_native_id.clone()));
             }
             Action::SetPlaylistEntries {
                 playlist_native_id: id,
@@ -456,18 +759,21 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
                 playlist_native_id: id,
                 ..
             } => {
-                t.insert((cols().playlists, id.clone()));
-                if let Some(d) = load_doc(conn, &cols().playlists, id)? {
+                touches_playlist_tree = true;
+                t.insert((c.playlists.clone(), id.clone()));
+                if let Some(d) = load_doc(conn, &c.playlists, id)? {
                     for (u, _) in current_entries(conn, id, &d).unwrap_or_default() {
-                        t.insert((cols().playlist_items, u));
+                        t.insert((c.playlist_items.clone(), u));
                     }
                 }
             }
             Action::RenamePlaylist {
                 playlist_native_id: id,
                 ..
+            } => {
+                t.insert((c.playlists.clone(), id.clone()));
             }
-            | Action::MovePlaylist {
+            Action::MovePlaylist {
                 playlist_native_id: id,
                 ..
             }
@@ -475,9 +781,17 @@ fn touched_keys(conn: &Connection, ops: &[&Op]) -> Result<BTreeSet<(String, Stri
                 playlist_native_id: id,
                 ..
             } => {
-                t.insert((cols().playlists, id.clone()));
+                touches_playlist_tree = true;
+                t.insert((c.playlists.clone(), id.clone()));
             }
-            Action::CreatePlaylist { .. } => {}
+            Action::CreatePlaylist { .. } => {
+                touches_playlist_tree = true;
+            }
+        }
+    }
+    if touches_playlist_tree {
+        if let Some(root_key) = crate::index::root_key_opt(conn, &c)? {
+            t.insert((c.playlists.clone(), root_key));
         }
     }
     Ok(t)
@@ -561,11 +875,20 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
         }
     }
     mine.retain(|o| !left_out.contains_key(&o.op_id));
+    // Register tracks before cue updates and playlist writes that reference them.
+    mine.sort_by_key(|o| {
+        if matches!(o.action, Action::RegisterTrack { .. }) {
+            0u8
+        } else {
+            1u8
+        }
+    });
     let skipped: Vec<(String, String)> = left_out.into_iter().collect();
     if mine.is_empty() {
         return Ok(DjayApplied {
             journal: None,
             created: BTreeMap::new(),
+            registered: BTreeMap::new(),
             skipped,
         });
     }
@@ -573,19 +896,19 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
     let index = std::cell::RefCell::new(crate::index::Changes::prepare(&pre_conn, &cols(), &mine)?);
     drop(pre_conn);
     let created: std::cell::RefCell<BTreeMap<Uuid, String>> = Default::default();
+    let registered: std::cell::RefCell<BTreeMap<Uuid, String>> = Default::default();
     let skip = |table: &str, v: &[rusqlite::types::Value]| -> bool {
         use rusqlite::types::Value as V;
         match table {
             "database2" => match (&v.get(1), &v.get(2)) {
                 (Some(V::Text(c)), Some(V::Text(k))) => {
                     touched.borrow().contains(&(c.clone(), k.clone()))
-                        || ((*c == cols().playlists || *c == cols().playlist_items)
-                            && created_or_new(&touched.borrow(), c, k))
                 }
                 _ => false,
             },
             "yap2" => {
                 matches!((&v.first(), &v.get(1)), (Some(V::Text(e)), Some(V::Text(k))) if e.is_empty() && k == "snapshot")
+                    || index.borrow().allows(table, v)
             }
             _ => index.borrow().allows(table, v),
         }
@@ -594,10 +917,12 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
         &ctx,
         &skip,
         |conn| {
-            if mine
-                .iter()
-                .any(|op| !matches!(op.action, Action::UpdateCues { .. }))
-            {
+            if mine.iter().any(|op| {
+                !matches!(
+                    op.action,
+                    Action::UpdateCues { .. } | Action::RegisterTrack { .. }
+                )
+            }) {
                 let prior = library::read_current(conn, SourceInfo::default())
                     .map_err(|e| pre(e.to_string()))?
                     .snapshot;
@@ -624,7 +949,14 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                             } => (playlist_native_id, false),
                             _ => continue,
                         };
-                        if idx.inconsistent.contains(id) || idx.unlisted.contains(id) != repair {
+                        let ok = if repair {
+                            !idx.inconsistent.contains(id)
+                                && (idx.unlisted.contains(id)
+                                    || idx.incomplete_playlists.contains(id))
+                        } else {
+                            !idx.inconsistent.contains(id) && !idx.unlisted.contains(id)
+                        };
+                        if !ok {
                             return Err(pre("playlist index changed since comparison"));
                         }
                     }
@@ -636,9 +968,50 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                 }
             }
             let mut t = touched.borrow_mut();
+            let mut idx_changes = index.borrow_mut();
             let mut deleted_rowids: BTreeMap<String, i64> = BTreeMap::new();
+            let has_register = mine
+                .iter()
+                .any(|op| matches!(op.action, Action::RegisterTrack { .. }));
+            let mut artist_cache = if has_register {
+                load_named_entities(conn, &cols().artists)?
+            } else {
+                BTreeMap::new()
+            };
+            let mut album_cache = if has_register {
+                load_named_entities(conn, &cols().albums)?
+            } else {
+                BTreeMap::new()
+            };
             for op in &mine {
                 match &op.action {
+                    Action::RegisterTrack {
+                        canonical,
+                        target_native_id,
+                        title,
+                        artist,
+                        album,
+                        duration_ms,
+                        local_path,
+                        ..
+                    } => {
+                        register_track(
+                            conn,
+                            target_native_id,
+                            title,
+                            artist.as_deref(),
+                            album.as_deref(),
+                            *duration_ms,
+                            local_path.as_deref(),
+                            &mut t,
+                            &mut idx_changes,
+                            &mut artist_cache,
+                            &mut album_cache,
+                        )?;
+                        registered
+                            .borrow_mut()
+                            .insert(*canonical, target_native_id.clone());
+                    }
                     Action::UpdateCues {
                         track_native_id,
                         changes,
@@ -781,12 +1154,31 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         {
                             return Err(pre("playlist changed since planning; not deleting"));
                         }
-                        let children: i64 = conn.query_row(
-                            "SELECT count(*) FROM database2 WHERE collection=?1 AND key != ?2 AND instr(data, ?3) > 0",
-                            params![cols().playlists, playlist_native_id, playlist_native_id.as_bytes()],
-                            |r| r.get(0),
-                        )?;
-                        if children > 0 {
+                        let mut has_child = false;
+                        {
+                            let mut st = conn.prepare(
+                                "SELECT data FROM database2 WHERE collection = ?1 AND key != ?2",
+                            )?;
+                            let rows = st
+                                .query_map(params![cols().playlists, playlist_native_id], |r| {
+                                    Ok(r.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default())
+                                })?;
+                            for row in rows {
+                                let data = row?;
+                                if let Ok(child_doc) = tsaf::decode(&data) {
+                                    if child_doc
+                                        .root
+                                        .as_object()
+                                        .and_then(|co| co.str("parentUUID"))
+                                        == Some(playlist_native_id.as_str())
+                                    {
+                                        has_child = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if has_child {
                             return Err(pre("playlist has children; not deleting"));
                         }
                         let pl_rowid: i64 = conn.query_row(
@@ -802,9 +1194,16 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                     }
                 }
             }
-            index
-                .borrow_mut()
-                .publish(conn, &cols(), &mine, &created.borrow(), &deleted_rowids)?;
+            idx_changes.publish(
+                conn,
+                &cols(),
+                &mine,
+                &created.borrow(),
+                &deleted_rowids,
+                &mut t,
+            )?;
+            drop(idx_changes);
+            drop(t);
             // YapDatabase change counter, when it is a plain integer.
             if twolibrary_platform::sqlite::has_table(conn, "yap2")? {
                 conn.execute("UPDATE yap2 SET data = data + 1 WHERE extension = '' AND key = 'snapshot' AND typeof(data) = 'integer'", [])?;
@@ -816,12 +1215,9 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
     Ok(DjayApplied {
         journal: Some(journal),
         created: created.into_inner(),
+        registered: registered.into_inner(),
         skipped,
     })
-}
-
-fn created_or_new(touched: &BTreeSet<(String, String)>, coll: &str, key: &str) -> bool {
-    touched.contains(&(coll.to_string(), key.to_string()))
 }
 
 /// Where top-level playlists hang in this library (see [`library::top_level`]).
@@ -883,6 +1279,16 @@ fn verify_after(
                         "the djay browser does not match the written playlist".into(),
                     ));
                 }
+                let all_have_media = snap.playlists[id]
+                    .entries
+                    .iter()
+                    .all(|e| read.facts.media_items.contains(&e.track_native_id));
+                if all_have_media && index.incomplete_playlists.contains(id) {
+                    return Err(TxnError::Verify(
+                        "the djay playlist track links or root children are incomplete after write"
+                            .into(),
+                    ));
+                }
                 // Check exact order in view_mediaItemPlaylistView as well.
                 let view_keys = crate::index::view_item_keys(ro, id);
                 let rec_keys: Vec<String> = snap.playlists[id]
@@ -898,6 +1304,17 @@ fn verify_after(
             }
         }
         match &op.action {
+            Action::RegisterTrack {
+                target_native_id, ..
+            } => {
+                if !read.facts.media_items.contains(target_native_id)
+                    || !snap.tracks.contains_key(target_native_id)
+                {
+                    return Err(TxnError::Verify(format!(
+                        "registered track {target_native_id} did not read back in mediaItems"
+                    )));
+                }
+            }
             Action::UpdateCues {
                 track_native_id,
                 changes,

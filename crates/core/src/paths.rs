@@ -139,6 +139,26 @@ pub fn to_file_url(normalized: &str) -> String {
     }
 }
 
+/// Build an RFC 8089 / macOS `NSURL` `file:///` URL (no `localhost` host) as
+/// djay Pro stores in `localMediaItemLocations.sourceURIs`.
+pub fn to_djay_file_url(normalized: &str) -> String {
+    const SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~')
+        .remove(b':');
+    let enc = percent_encoding::utf8_percent_encode(normalized, SET).to_string();
+    if normalized.starts_with("//") {
+        format!("file:{enc}")
+    } else if is_drive_path(normalized) {
+        format!("file:///{enc}")
+    } else {
+        format!("file://{enc}")
+    }
+}
+
 /// Reject relative components, absolute paths and NUL bytes in a path that
 /// must stay inside a root (USB-relative paths read from a database).
 pub fn safe_relative(rel: &str) -> Option<String> {
@@ -245,7 +265,14 @@ mod tests {
         ] {
             let url = to_file_url(p);
             assert_eq!(normalize_location(&url).unwrap(), p, "{url}");
+            let durl = to_djay_file_url(p);
+            assert_eq!(normalize_location(&durl).unwrap(), p, "{durl}");
+            assert!(!durl.contains("localhost"), "{durl}");
         }
+        assert_eq!(
+            to_djay_file_url("/Users/a/Music/A B.mp3"),
+            "file:///Users/a/Music/A%20B.mp3"
+        );
     }
 
     #[test]

@@ -263,7 +263,8 @@ pub fn small_library(path: &Path, music_dir: &str) -> rusqlite::Result<SynthLibr
 }
 
 /// Seed a browser, independently of the writer, with one native playlist.
-/// Uses the documented YapDatabase page, map and edge table layouts.
+/// Uses the documented YapDatabase page, map and edge table layouts, plus
+/// `mediaItems` collection records and `mediaItemPlaylistItemMediaItem` edges.
 pub fn seed_browser(
     l: &mut SynthLibrary,
     id: &str,
@@ -279,8 +280,39 @@ CREATE TABLE {view}_page(pageKey CHAR PRIMARY KEY, "group" CHAR NOT NULL, prevPa
     }
     c.execute_batch(
         "CREATE TABLE relationship_relationship(rowid INTEGER PRIMARY KEY, name CHAR NOT NULL, src INTEGER NOT NULL, dst BLOB NOT NULL, rules INTEGER, manual INTEGER);
-CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, name TEXT);",
+CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE secondaryIndex_mediaItemLocationIndex(rowid INTEGER PRIMARY KEY, fileName TEXT);",
     )?;
+    // Materialize `mediaItems` rows for tracks already seeded in `mediaItemTitleIDs`.
+    let existing_titles: Vec<(String, Vec<u8>)> = {
+        let mut st = l
+            .conn
+            .prepare("SELECT key, data FROM database2 WHERE collection = ?1")?;
+        let rows = st.query_map([TITLE_IDS], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (tkey, tdata) in existing_titles {
+        let has_media: i64 = l.conn.query_row(
+            "SELECT count(*) FROM database2 WHERE collection = ?1 AND key = ?2",
+            params![MEDIA_ITEMS, &tkey],
+            |r| r.get(0),
+        )?;
+        if has_media == 0 {
+            let decoded = crate::tsaf::decode(&tdata).ok();
+            let title_str = decoded
+                .as_ref()
+                .and_then(|d| d.root.as_object()?.str("title").map(String::from))
+                .unwrap_or_else(|| tkey.clone());
+            let mut fields = vec![("uuid", Value::Str(tkey.clone()))];
+            if let Some(d) = decoded {
+                fields.push(("titleID", d.root));
+            }
+            fields.push(("title", Value::Str(title_str)));
+            fields.push(("originSourceID", Value::Str("file".into())));
+            fields.push(("contentType", Value::Str("public.audio".into())));
+            l.put(MEDIA_ITEMS, &tkey, obj("ADCMediaItem", fields))?;
+        }
+    }
     let root = crate::index::ROOT;
     l.put(
         PLAYLISTS,
@@ -291,6 +323,13 @@ CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, na
                 ("uuid", Value::Str(root.into())),
                 ("name", Value::Str("Playlists".into())),
                 ("type", Value::int(0)),
+                (
+                    "childUUIDs",
+                    Value::Array {
+                        tag: 0x0c,
+                        items: vec![Value::Str(id.into())],
+                    },
+                ),
             ],
         ),
     )?;
@@ -315,7 +354,7 @@ CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, na
         params![pl, parent],
     )?;
     let mut data = Vec::new();
-    for (key, _) in entries {
+    for (key, track) in entries {
         let item: i64 = db.query_row(
             "SELECT rowid FROM database2 WHERE collection = ? AND key = ?",
             params![PLAYLIST_ITEMS, key],
@@ -329,6 +368,16 @@ CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, na
             "INSERT INTO relationship_relationship(name, src, dst, rules, manual) VALUES('mediaItemPlaylistItem', ?1, ?2, 2, 0), ('mediaItemPlaylistItemPlaylist', ?2, ?1, 4, 0)",
             params![pl, item],
         )?;
+        if let Ok(media) = db.query_row(
+            "SELECT rowid FROM database2 WHERE collection = ? AND key = ?",
+            params![MEDIA_ITEMS, track],
+            |r| r.get::<_, i64>(0),
+        ) {
+            db.execute(
+                "INSERT INTO relationship_relationship(name, src, dst, rules, manual) VALUES('mediaItemPlaylistItemMediaItem', ?1, ?2, 4, 0)",
+                params![item, media],
+            )?;
+        }
         data.extend(item.to_le_bytes());
     }
     if !entries.is_empty() {

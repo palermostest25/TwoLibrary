@@ -283,12 +283,18 @@ pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWri
         }
         if matches!(
             op.action,
-            Action::CreatePlaylist { .. }
+            Action::RegisterTrack { .. }
+                | Action::CreatePlaylist { .. }
                 | Action::RepairPlaylist { .. }
                 | Action::DeletePlaylist { .. }
                 | Action::MovePlaylist { .. }
         ) {
-            return Err(RbWriteError::Unsupported(op.op_id.clone(), "playlist tree changes need masterPlaylists6.xml maintenance, which is not implemented".into()));
+            let why = if matches!(op.action, Action::RegisterTrack { .. }) {
+                "registering new tracks in rekordbox is not implemented yet"
+            } else {
+                "playlist tree changes need masterPlaylists6.xml maintenance, which is not implemented"
+            };
+            return Err(RbWriteError::Unsupported(op.op_id.clone(), why.into()));
         }
     }
     let ctx = WriteContext {

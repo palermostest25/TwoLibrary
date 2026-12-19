@@ -623,8 +623,21 @@ public sealed partial class MainWindow : Window
         DjStats.Text = Stats("djay");
 
         var unlisted = N(scan["djay"]!["unlisted"]);
-        DjUnlisted.Visibility = unlisted > 0 ? Visibility.Visible : Visibility.Collapsed;
-        DjUnlisted.Text = $"{unlisted:N0} {(unlisted == 1 ? "playlist" : "playlists")} saved earlier {(unlisted == 1 ? "is" : "are")} not linked in djay's sidebar yet";
+        var incomplete = N(scan["djay"]!["incomplete_playlists"]);
+        if (unlisted > 0)
+        {
+            DjUnlisted.Visibility = Visibility.Visible;
+            DjUnlisted.Text = $"{unlisted:N0} {(unlisted == 1 ? "playlist" : "playlists")} saved earlier {(unlisted == 1 ? "is" : "are")} not linked in djay's sidebar yet";
+        }
+        else if (incomplete > 0)
+        {
+            DjUnlisted.Visibility = Visibility.Visible;
+            DjUnlisted.Text = $"{incomplete:N0} {(incomplete == 1 ? "playlist needs" : "playlists need")} track links updated in djay Pro";
+        }
+        else
+        {
+            DjUnlisted.Visibility = Visibility.Collapsed;
+        }
 
         var matched = N(scan["matched"]);
         MatchedCount.Text = matched.ToString("N0");
@@ -674,7 +687,7 @@ public sealed partial class MainWindow : Window
             var word = repairs == 1 ? "playlist" : "playlists";
             Info(SyncRepairBar, InfoBarSeverity.Informational,
                 $"Reconnect {repairs:N0} {word} in djay Pro",
-                $"An earlier TwoLibrary sync saved {(repairs == 1 ? "this playlist" : "these playlists")} to djay's database without updating djay's browser index. Pressing Sync reconnects {(repairs == 1 ? "it" : "them")} in place without duplicating anything.");
+                $"An earlier TwoLibrary sync saved {(repairs == 1 ? "this playlist" : "these playlists")} to djay's database without all of djay's browser or track links. Pressing Sync reconnects {(repairs == 1 ? "it" : "them")} in place without duplicating anything.");
         }
         else
         {
@@ -693,7 +706,19 @@ public sealed partial class MainWindow : Window
         {
             var grp = opsView.Where(o => o?["target"]?.GetValue<string>() == target).ToList();
             if (grp.Count == 0) continue;
-            items.Add(new LineItem { Title = target == "djay" ? $"Into djay Pro — {grp.Count:N0}" : $"Into rekordbox — {grp.Count:N0}" });
+            var imports = grp.Count(o => o?["kind"]?.GetValue<string>() == "import");
+            var links = grp.Count(o => o?["kind"]?.GetValue<string>() == "materialize");
+            var grpRepairs = grp.Count(o => o?["repair"]?.GetValue<bool>() == true || o?["kind"]?.GetValue<string>() == "repair");
+            var grpCues = grp.Count(o => o?["domain"]?.GetValue<string>() == "cues");
+            var grpLists = grp.Count - imports - links - grpRepairs - grpCues;
+            var parts = new List<string>();
+            if (imports > 0) parts.Add($"{imports:N0} {(imports == 1 ? "track" : "tracks")} to import");
+            if (links > 0) parts.Add($"{links:N0} {(links == 1 ? "track" : "tracks")} to link");
+            if (grpRepairs > 0) parts.Add($"{grpRepairs:N0} {(grpRepairs == 1 ? "playlist" : "playlists")} to reconnect");
+            if (grpLists > 0) parts.Add($"{grpLists:N0} playlist {(grpLists == 1 ? "change" : "changes")}");
+            if (grpCues > 0) parts.Add($"{grpCues:N0} {(grpCues == 1 ? "track" : "tracks")} with cue changes");
+            var detail = parts.Count > 0 ? string.Join(" · ", parts) : $"{grp.Count:N0}";
+            items.Add(new LineItem { Title = target == "djay" ? $"Into djay Pro — {detail}" : $"Into rekordbox — {detail}" });
             foreach (var o in grp.Take(250))
                 items.Add(new LineItem { Title = "   " + o!["summary"]?.GetValue<string>(), Detail = "   " + (o["reason"]?.GetValue<string>() ?? "") });
             if (grp.Count > 250) items.Add(new LineItem { Title = $"   and {grp.Count - 250:N0} more" });

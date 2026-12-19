@@ -228,12 +228,13 @@ struct OpView: Decodable, Identifiable {
     var target: String
     var summary: String
     var reason: String
-    /// "cues" or "playlists".
+    /// "tracks", "cues", or "playlists".
     var domain: String?
-    /// "cues", "create", "repair", "update", "rename", "move", "delete".
+    /// "import", "materialize", "cues", "create", "repair", "update", "rename", "move", "delete".
     var kind: String?
     var repair: Bool?
     var id: String { op_id }
+    var isTrack: Bool { domain == "tracks" }
     var isCues: Bool { domain == "cues" }
     var isRepair: Bool { repair == true || kind == "repair" }
 }
@@ -296,6 +297,8 @@ struct SideSummary: Decodable {
     var playlist_records: Int?
     var unlisted: Int?
     var inconsistent: Int?
+    var incomplete_playlists: Int?
+    var missing_media_items: Int?
     var index_problem: String?
     var write_status: String
     var warnings: [String]

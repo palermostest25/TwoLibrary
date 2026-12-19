@@ -13,7 +13,8 @@ use twolibrary_core::matching::{
 use twolibrary_core::model::{Availability, LibrarySnapshot, Side};
 use twolibrary_core::plan::Plan;
 use twolibrary_core::sync::{
-    advance_baseline, pair_playlists, plan_sync, record_created, SyncInput, SyncOptions,
+    advance_baseline, pair_playlists, plan_sync, record_created, record_registered_tracks,
+    SyncInput, SyncOptions,
 };
 use twolibrary_platform::process::{DjApp, ProcessProbe, SystemProbe};
 use twolibrary_platform::sqlite::Passphrase;
@@ -178,6 +179,7 @@ pub fn experimental_capabilities(side: Side) -> CapabilitySet {
         ]
         .into(),
         Side::Djay => [
+            RegisterTrack,
             WriteHotCues,
             WriteLoops,
             WriteCueLabels,
@@ -219,6 +221,8 @@ pub struct SideSummary {
     pub playlist_records: usize,
     pub unlisted: usize,
     pub inconsistent: usize,
+    pub incomplete_playlists: usize,
+    pub missing_media_items: usize,
     pub index_problem: Option<String>,
     pub capabilities: Vec<String>,
     pub write_status: String,
@@ -320,6 +324,14 @@ fn summary(s: &LibrarySnapshot, sess: &Session) -> SideSummary {
             .playlist_index
             .as_ref()
             .map_or(0, |i| i.inconsistent.len()),
+        incomplete_playlists: s
+            .playlist_index
+            .as_ref()
+            .map_or(0, |i| i.incomplete_playlists.len()),
+        missing_media_items: s
+            .playlist_index
+            .as_ref()
+            .map_or(0, |i| i.missing_media_items.len()),
         index_problem: s.playlist_index.as_ref().and_then(|i| i.problem.clone()),
         capabilities: caps.iter().map(|c| format!("{c:?}")).collect(),
         write_status: sess.write_status(s),
@@ -557,7 +569,7 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
             )));
         }
     }
-    let tracks = sess.store.track_mappings()?;
+    let mut tracks = sess.store.track_mappings()?;
     let mut playlists = sess.store.playlist_mappings()?;
     let mut failed: BTreeMap<String, String> = BTreeMap::new();
     let mut applied = Vec::new();
@@ -578,6 +590,7 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
         let result: std::result::Result<
             (
                 Option<String>,
+                BTreeMap<uuid::Uuid, String>,
                 BTreeMap<uuid::Uuid, String>,
                 Vec<(String, String)>,
             ),
@@ -602,6 +615,7 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
                     (
                         Some(j.backup.dir.to_string_lossy().into_owned()),
                         BTreeMap::new(),
+                        BTreeMap::new(),
                         vec![],
                     )
                 })
@@ -625,6 +639,7 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
                         a.journal
                             .map(|j| j.backup.dir.to_string_lossy().into_owned()),
                         a.created,
+                        a.registered,
                         a.skipped,
                     )
                 })
@@ -632,20 +647,23 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
             }
         };
         match result {
-            Ok((backup, created, skipped)) => {
+            Ok((backup, created, registered, skipped)) => {
+                let mut statuses: Vec<(&str, &str, Option<&str>)> = Vec::with_capacity(ops.len());
                 for op in &ops {
                     if let Some((_, why)) = skipped.iter().find(|(id, _)| *id == op.op_id) {
-                        sess.store
-                            .set_op_status(&plan.plan_id, &op.op_id, "failed", Some(why))?;
+                        statuses.push((op.op_id.as_str(), "failed", Some(why.as_str())));
                         failed.insert(op.op_id.clone(), why.clone());
                         continue;
                     }
-                    sess.store
-                        .set_op_status(&plan.plan_id, &op.op_id, "verified", None)?;
+                    statuses.push((op.op_id.as_str(), "verified", None));
                     applied.push(op.op_id.clone());
                 }
+                sess.store.set_op_statuses(&plan.plan_id, &statuses)?;
                 for (canonical, native) in created {
                     record_created(&mut playlists, canonical, side, native);
+                }
+                if !registered.is_empty() {
+                    record_registered_tracks(&mut tracks, &plan, side, &registered);
                 }
                 if let Some(b) = backup {
                     sides_written.push(side.as_str().to_string());
@@ -653,9 +671,12 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
                 }
             }
             Err(e) => {
+                let statuses: Vec<(&str, &str, Option<&str>)> = ops
+                    .iter()
+                    .map(|op| (op.op_id.as_str(), "failed", Some(e.as_str())))
+                    .collect();
+                sess.store.set_op_statuses(&plan.plan_id, &statuses)?;
                 for op in &ops {
-                    sess.store
-                        .set_op_status(&plan.plan_id, &op.op_id, "failed", Some(&e))?;
                     failed.insert(op.op_id.clone(), e.clone());
                 }
                 sess.store.journal(
@@ -665,6 +686,7 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
             }
         }
     }
+    sess.store.save_track_mappings(&tracks)?;
     sess.store.save_playlist_mappings(&playlists)?;
     // Re-read and advance baselines for verified entities only.
     let rb_after = sess.read_side(Side::Rekordbox)?;

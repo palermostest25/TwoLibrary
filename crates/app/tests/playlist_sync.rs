@@ -19,11 +19,21 @@ fn session(dir: &std::path::Path) -> Session {
 }
 
 #[test]
-fn playlist_with_a_track_djay_lacks_is_created_with_the_rest() {
+fn playlist_with_a_local_track_djay_lacks_imports_it_and_includes_every_track() {
     let d = tempfile::tempdir().unwrap();
     let mut sess = session(d.path());
     let opts = sess.config.sync_options();
     let (plan, _) = appsync::plan(&mut sess, opts).unwrap();
+    assert!(
+        plan.ops.iter().any(|o| matches!(
+            &o.action,
+            Action::RegisterTrack {
+                materialize_only: false,
+                ..
+            }
+        )),
+        "expected RegisterTrack op for rekordbox-only local track: {plan:#?}"
+    );
     let warm_up = plan
         .ops
         .iter()
@@ -34,8 +44,11 @@ fn playlist_with_a_track_djay_lacks_is_created_with_the_rest() {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no create for Warm Up: {plan:#?}"));
-    assert_eq!(warm_up.0.len(), 1, "only the track djay has");
-    assert!(warm_up.1.contains("1 of its 2 tracks"), "{}", warm_up.1);
+    assert_eq!(
+        warm_up.0.len(),
+        2,
+        "both local tracks in Warm Up should sync into djay Pro"
+    );
     assert!(
         plan.blocked.iter().all(|b| !b.summary.contains("Warm Up")),
         "{:#?}",
@@ -50,13 +63,62 @@ fn playlist_with_a_track_djay_lacks_is_created_with_the_rest() {
         .values()
         .find(|p| p.name == "Warm Up")
         .expect("Warm Up exists in djay");
-    assert_eq!(created.entries.len(), 1);
+    assert_eq!(created.entries.len(), 2);
+    let idx = dj.playlist_index.as_ref().unwrap();
+    assert!(idx.incomplete_playlists.is_empty(), "{idx:#?}");
+    assert!(idx.missing_media_items.is_empty(), "{idx:#?}");
 
     // Clean afterwards: nothing to write, nothing blocked about it.
     let opts = sess.config.sync_options();
     let (plan, _) = appsync::plan(&mut sess, opts).unwrap();
     assert!(plan.ops.is_empty(), "{:#?}", plan.ops);
     assert!(plan.conflicts.is_empty(), "{:#?}", plan.conflicts);
+}
+
+#[test]
+fn streaming_only_track_is_left_out_without_blocking_playlist() {
+    let d = tempfile::tempdir().unwrap();
+    let mut sess = session(d.path());
+    // Add a streaming-only track (no local file path) into rekordbox's "Warm Up" playlist.
+    let rb_path = sess.config.rekordbox_db.clone().unwrap();
+    {
+        let conn = rusqlite::Connection::open(&rb_path).unwrap();
+        if let Ok(Some(key)) = sess.rb_key(&rb_path) {
+            conn.pragma_update(None, "key", &key.0).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO djmdContent(ID, FolderPath, Title, ArtistID, AlbumID, Length, FileSize, UUID, created_at, updated_at) VALUES ('900', 'spotify:track:abc123', 'Streamed Only', NULL, NULL, 180, 0, 'stream-uuid-1', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO djmdSongPlaylist(ID, PlaylistID, ContentID, TrackNo, UUID, created_at, updated_at) VALUES ('901', '11', '900', 3, 'sp-stream-1', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+            [],
+        )
+        .unwrap();
+    }
+    let opts = sess.config.sync_options();
+    let (plan, _) = appsync::plan(&mut sess, opts).unwrap();
+    let warm_up = plan
+        .ops
+        .iter()
+        .find_map(|o| match &o.action {
+            Action::CreatePlaylist { name, entries, .. } if name == "Warm Up" => {
+                Some((entries.clone(), o.reason.clone()))
+            }
+            _ => None,
+        })
+        .expect("Warm Up create op");
+    assert_eq!(
+        warm_up.0.len(),
+        2,
+        "both local tracks kept, streaming left out"
+    );
+    assert!(
+        warm_up.1.contains("1 of its 3 tracks"),
+        "expected reason noting 1 streaming track left out: {}",
+        warm_up.1
+    );
 }
 
 #[test]
@@ -307,4 +369,236 @@ fn status_ignores_permanent_limits_and_held_items() {
         twolibrary_app::switch::SyncState::Ready,
         "permanent limits must not produce fake pending/blocked status: {st:#?}"
     );
+}
+
+#[test]
+fn v050_blank_partial_breakbeat_heals_and_imports_missing_tracks_in_one_sync() {
+    use twolibrary_core::plan::Direction;
+
+    let d = tempfile::tempdir().unwrap();
+    let mut sess = session(d.path());
+    // One-way playlists only (cues off, playlists rekordbox -> djay).
+    sess.config.direction = Direction::Off;
+    sess.config.playlist_direction = Some(Direction::RekordboxToDjay);
+    sess.config.save(&sess.store).unwrap();
+
+    // First sync creates Warm Up (2 tracks) cleanly, establishing mappings & baseline.
+    let opts = sess.config.sync_options();
+    let (plan1, _) = appsync::plan(&mut sess, opts).unwrap();
+    let rep1 = appsync::apply(&mut sess, &plan1.plan_id).unwrap();
+    assert!(rep1.failed.is_empty(), "{:?}", rep1.failed);
+
+    // Now construct the exact v0.5.0 failure state on disk:
+    // - rekordbox gets a "Breakbeat" playlist with 12 local tracks:
+    //   2 already matched to djay tracks (which lack `mediaItems` rows in djay)
+    //   + 10 brand-new local rekordbox tracks djay has never seen.
+    // - djay already has a listed "Breakbeat" with ONLY the 2 tracks, NO `mediaItems` rows,
+    //   and NO `mediaItemPlaylistItemMediaItem` edges (rendering 2 blank rows),
+    //   and `yap2` versionTags set to '5' (plus cloudKit = 'ck-9').
+    let rb_path = sess.config.rekordbox_db.clone().unwrap();
+    let dj_path = sess.config.djay_db.clone().unwrap();
+    let matched_pairs: Vec<(String, String)> = appsync::scan(&mut sess)
+        .unwrap()
+        .tracks
+        .into_iter()
+        .filter_map(|m| Some((m.rekordbox?, m.djay?)))
+        .take(2)
+        .collect();
+    assert_eq!(matched_pairs.len(), 2);
+
+    // 1. Add Breakbeat with the 2 matched tracks to rekordbox and sync it into djay so it is paired & baselined.
+    {
+        let conn = rusqlite::Connection::open(&rb_path).unwrap();
+        if let Ok(Some(key)) = sess.rb_key(&rb_path) {
+            conn.pragma_update(None, "key", &key.0).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO djmdPlaylist(ID, Seq, Name, Attribute, ParentID, UUID, created_at, updated_at) VALUES ('77', 99, 'Breakbeat', 0, 'root', 'pl-bb-uuid', '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+            [],
+        )
+        .unwrap();
+        for (idx, (rb_id, _)) in matched_pairs.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO djmdSongPlaylist(ID, PlaylistID, ContentID, TrackNo, UUID, created_at, updated_at) VALUES (?1, '77', ?2, ?3, ?4, '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+                rusqlite::params![format!("770{idx}"), rb_id, idx as i64 + 1, format!("sp-bb-{idx}")],
+            )
+            .unwrap();
+        }
+    }
+    let opts = sess.config.sync_options();
+    let (p_seed, _) = appsync::plan(&mut sess, opts).unwrap();
+    let r_seed = appsync::apply(&mut sess, &p_seed.plan_id).unwrap();
+    assert!(r_seed.failed.is_empty(), "{:?}", r_seed.failed);
+
+    // 2. Break djay back to v0.5.0 state (delete mediaItems & mediaItemPlaylistItemMediaItem edges
+    //    for those 2 tracks, seed yap2 versionTags) and add 10 more local tracks to Breakbeat in rekordbox!
+    {
+        let conn = rusqlite::Connection::open(&dj_path).unwrap();
+        for (_, dj_id) in &matched_pairs {
+            conn.execute(
+                "DELETE FROM database2 WHERE collection='mediaItems' AND key=?1",
+                [dj_id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "DELETE FROM relationship_relationship WHERE name='mediaItemPlaylistItemMediaItem'",
+            [],
+        )
+        .unwrap();
+        for (ext, tag) in [
+            ("mediaItemsView", "5"),
+            ("mediaView", "5"),
+            ("searchIndex", "5"),
+            ("relationship", "5"),
+            ("mediaItemPlaylistView", "5"),
+            ("cloudKit", "ck-9"),
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO yap2(extension, key, data) VALUES (?1, 'versionTag', ?2)",
+                rusqlite::params![ext, tag],
+            )
+            .unwrap();
+        }
+    }
+    {
+        let conn = rusqlite::Connection::open(&rb_path).unwrap();
+        if let Ok(Some(key)) = sess.rb_key(&rb_path) {
+            conn.pragma_update(None, "key", &key.0).unwrap();
+        }
+        for i in 0..10usize {
+            let cid = format!("80{i}");
+            let path = format!("/Users/dj/Music/Breakbeat/Track {i:02}.mp3");
+            let title = format!("Break Track {i:02}");
+            conn.execute(
+                "INSERT INTO djmdContent(ID, FolderPath, Title, ArtistID, AlbumID, Length, FileSize, UUID, created_at, updated_at) VALUES (?1, ?2, ?3, NULL, NULL, 240, 8000000, ?4, '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+                rusqlite::params![cid, path, title, format!("bb-trk-{i}")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO djmdSongPlaylist(ID, PlaylistID, ContentID, TrackNo, UUID, created_at, updated_at) VALUES (?1, '77', ?2, ?3, ?4, '2026-01-01 00:00:00.000 +00:00', '2026-01-01 00:00:00.000 +00:00')",
+                rusqlite::params![format!("771{i}"), cid, (i + 3) as i64, format!("sp-bb-new-{i}")],
+            )
+            .unwrap();
+        }
+    }
+
+    // 3. Scan detects the missing mediaItems and incomplete Breakbeat playlist without blocking.
+    let sc_before = appsync::scan(&mut sess).unwrap();
+    assert!(sc_before.report.djay.missing_media_items >= 2);
+    assert!(sc_before.report.djay.incomplete_playlists >= 1);
+    assert_eq!(sc_before.report.djay.inconsistent, 0);
+
+    // 4. ONE plan + ONE apply heals everything: materializes the 2 tracks, imports the 10 new tracks,
+    //    updates Breakbeat to all 12 songs with full mediaItemPlaylistItemMediaItem edges & yap2 resets!
+    let opts = sess.config.sync_options();
+    let (plan_fix, _) = appsync::plan(&mut sess, opts).unwrap();
+    assert!(plan_fix.conflicts.is_empty(), "{plan_fix:#?}");
+    assert!(plan_fix.blocked.is_empty(), "{plan_fix:#?}");
+    let materialize_n = plan_fix
+        .ops
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.action,
+                Action::RegisterTrack {
+                    materialize_only: true,
+                    ..
+                }
+            )
+        })
+        .count();
+    let import_n = plan_fix
+        .ops
+        .iter()
+        .filter(|o| {
+            matches!(
+                o.action,
+                Action::RegisterTrack {
+                    materialize_only: false,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(materialize_n, 2, "{plan_fix:#?}");
+    assert_eq!(import_n, 10, "{plan_fix:#?}");
+    assert!(
+        plan_fix.ops.iter().any(|o| matches!(
+            &o.action,
+            Action::SetPlaylistEntries { expected, desired, .. }
+                if expected.len() == 2 && desired.len() == 12
+        )),
+        "expected Breakbeat updated from 2 -> 12 tracks: {plan_fix:#?}"
+    );
+
+    let rep_fix = appsync::apply(&mut sess, &plan_fix.plan_id).unwrap();
+    assert!(rep_fix.failed.is_empty(), "{:?}", rep_fix.failed);
+
+    // 5. Verify Breakbeat now has all 12 songs, every single one in mediaItems and linked via edges.
+    let dj_after = sess.read_side(Side::Djay).unwrap();
+    let bb = dj_after
+        .playlists
+        .values()
+        .find(|p| p.name == "Breakbeat")
+        .expect("Breakbeat in djay");
+    assert_eq!(bb.entries.len(), 12);
+    let idx_after = dj_after.playlist_index.as_ref().unwrap();
+    assert!(idx_after.problem.is_none());
+    assert!(idx_after.unlisted.is_empty());
+    assert!(idx_after.inconsistent.is_empty());
+    assert!(
+        idx_after.incomplete_playlists.is_empty(),
+        "{:?}",
+        idx_after.incomplete_playlists
+    );
+    assert!(
+        idx_after.missing_media_items.is_empty(),
+        "{:?}",
+        idx_after.missing_media_items
+    );
+
+    let conn = rusqlite::Connection::open(&dj_path).unwrap();
+    let bb_rid: i64 = conn
+        .query_row(
+            "SELECT rowid FROM database2 WHERE collection='mediaItemPlaylists' AND key=?1",
+            [&bb.native_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let linked_songs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM relationship_relationship AS pl \
+             JOIN relationship_relationship AS mi ON mi.src = pl.src AND mi.name = 'mediaItemPlaylistItemMediaItem' \
+             JOIN database2 AS track ON track.rowid = CAST(mi.dst AS INTEGER) AND track.collection = 'mediaItems' \
+             WHERE pl.name = 'mediaItemPlaylistItemPlaylist' AND CAST(pl.dst AS INTEGER) = ?1",
+            [bb_rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked_songs, 12);
+    let view_tag: String = conn
+        .query_row(
+            "SELECT data FROM yap2 WHERE extension='mediaItemsView' AND key='versionTag'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(view_tag, "0");
+    let ck_tag: String = conn
+        .query_row(
+            "SELECT data FROM yap2 WHERE extension='cloudKit' AND key='versionTag'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ck_tag, "ck-9");
+
+    // 6. Follow-up comparison is a clean 0-op no-op.
+    let opts = sess.config.sync_options();
+    let (plan_done, sc_done) = appsync::plan(&mut sess, opts).unwrap();
+    assert!(plan_done.ops.is_empty(), "{plan_done:#?}");
+    assert!(plan_done.conflicts.is_empty(), "{plan_done:#?}");
+    assert_eq!(sc_done.djay.incomplete_playlists, 0);
+    assert_eq!(sc_done.djay.missing_media_items, 0);
 }

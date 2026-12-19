@@ -340,8 +340,8 @@ pub fn report(sess: &mut Session) -> String {
                 );
                 let _ = writeln!(
                     out,
-                    "  playlist records: {}, unlisted: {}, inconsistent: {}, index issue: {:?}",
-                    x.playlist_records, x.unlisted, x.inconsistent, x.index_problem
+                    "  playlist records: {}, unlisted: {}, incomplete: {}, missing mediaItems: {}, inconsistent: {}, index issue: {:?}",
+                    x.playlist_records, x.unlisted, x.incomplete_playlists, x.missing_media_items, x.inconsistent, x.index_problem
                 );
                 for w in x.warnings.iter().take(10) {
                     let _ = writeln!(out, "  warning: {w}");

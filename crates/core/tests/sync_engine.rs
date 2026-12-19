@@ -117,6 +117,7 @@ impl World {
     }
     /// Simulate a successful apply by an adapter, then advance the baseline.
     fn apply_and_advance(&mut self, plan: &twolibrary_core::plan::Plan) {
+        let mut registered: BTreeMap<Side, BTreeMap<Uuid, String>> = BTreeMap::new();
         for op in &plan.ops {
             let snap = if op.target == Side::Rekordbox {
                 &mut self.rb
@@ -124,6 +125,36 @@ impl World {
                 &mut self.dj
             };
             match &op.action {
+                Action::RegisterTrack {
+                    canonical,
+                    target_native_id,
+                    title,
+                    artist,
+                    album,
+                    duration_ms,
+                    local_path,
+                    ..
+                } => {
+                    snap.tracks
+                        .entry(target_native_id.clone())
+                        .or_insert_with(|| Track {
+                            native_id: target_native_id.clone(),
+                            title: Some(title.clone()),
+                            artist: artist.clone(),
+                            album: album.clone(),
+                            duration_ms: *duration_ms,
+                            local_path: local_path.clone(),
+                            ..Default::default()
+                        });
+                    snap.cues.entry(target_native_id.clone()).or_default();
+                    if let Some(idx) = &mut snap.playlist_index {
+                        idx.missing_media_items.remove(target_native_id);
+                    }
+                    registered
+                        .entry(op.target)
+                        .or_default()
+                        .insert(*canonical, target_native_id.clone());
+                }
                 Action::UpdateCues {
                     track_native_id,
                     changes,
@@ -151,6 +182,9 @@ impl World {
                             track_native_id: t.clone(),
                         })
                         .collect();
+                    if let Some(idx) = &mut snap.playlist_index {
+                        idx.incomplete_playlists.remove(playlist_native_id);
+                    }
                 }
                 Action::RenamePlaylist {
                     playlist_native_id,
@@ -190,9 +224,13 @@ impl World {
                 } => {
                     if let Some(idx) = &mut snap.playlist_index {
                         idx.unlisted.remove(playlist_native_id);
+                        idx.incomplete_playlists.remove(playlist_native_id);
                     }
                 }
             }
+        }
+        for (side, reg) in registered {
+            record_registered_tracks(&mut self.tracks, plan, side, &reg);
         }
         self.baseline = advance_baseline(
             &self.baseline,
@@ -817,5 +855,158 @@ fn one_way_sync_never_creates_conflicts_even_after_concurrent_edits() {
     w.apply_and_advance(&p);
     assert_eq!(w.dj.cues["d0"][0].start_us, 2_000_000);
     assert_eq!(entries(&w.dj.playlists["Q1"]), ["d0", "d1"]);
+    assert!(w.plan(all_caps(), opts).is_noop());
+}
+
+#[test]
+fn register_track_imports_local_rekordbox_tracks_for_playlists_and_cues() {
+    let mut w = World::new(1);
+    let mut local = track("r_local");
+    local.title = Some("Breakbeat Anthem".into());
+    local.artist = Some("DJ Test".into());
+    local.album = Some("Club EP".into());
+    local.duration_ms = Some(215_000);
+    local.local_path = Some("/Users/dj/Music/Breakbeat Anthem.mp3".into());
+    w.rb.tracks.insert("r_local".into(), local);
+    w.rb.cues.insert("r_local".into(), vec![hot(0, 4200)]);
+
+    let mut stream = track("r_stream");
+    stream.title = Some("Streamed Track".into());
+    stream.is_streaming = true;
+    w.rb.tracks.insert("r_stream".into(), stream);
+    w.rb.cues.insert("r_stream".into(), vec![]);
+
+    w.rb.playlists.insert(
+        "P1".into(),
+        pl("P1", "Breakbeat", &["r0", "r_local", "r_stream"]),
+    );
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+
+    let opts = SyncOptions {
+        direction: Direction::RekordboxToDjay,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts.clone());
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    assert!(p.blocked.is_empty(), "{p:#?}");
+    let reg = p
+        .ops
+        .iter()
+        .find_map(|o| match &o.action {
+            Action::RegisterTrack {
+                target_native_id,
+                materialize_only,
+                title,
+                ..
+            } => Some((target_native_id.clone(), *materialize_only, title.clone())),
+            _ => None,
+        })
+        .expect("expected RegisterTrack op for local rekordbox track");
+    assert!(!reg.1, "new local track should not be materialize_only");
+    assert_eq!(reg.2, "Breakbeat Anthem");
+    assert_eq!(reg.0.len(), 32);
+
+    // Playlist creation includes both d0 and the newly registered local track (leaving out streaming).
+    let created_entries = p
+        .ops
+        .iter()
+        .find_map(|o| match &o.action {
+            Action::CreatePlaylist { name, entries, .. } if name == "Breakbeat" => {
+                Some(entries.clone())
+            }
+            _ => None,
+        })
+        .expect("expected CreatePlaylist for Breakbeat");
+    assert_eq!(created_entries, vec!["d0".to_string(), reg.0.clone()]);
+
+    // Hot cue on the newly registered track is also planned in the same pass.
+    assert!(
+        p.ops.iter().any(|o| matches!(
+            &o.action,
+            Action::UpdateCues { track_native_id, .. } if track_native_id == &reg.0
+        )),
+        "expected UpdateCues for newly imported track: {p:#?}"
+    );
+
+    w.apply_and_advance(&p);
+    assert_eq!(w.dj.cues[&reg.0].len(), 1);
+    assert!(w.plan(all_caps(), opts).is_noop());
+}
+
+#[test]
+fn register_track_runs_when_cues_are_off_and_playlists_are_rekordbox_to_djay() {
+    let mut w = World::new(1);
+    let mut local = track("r_local");
+    local.title = Some("Warmup".into());
+    local.local_path = Some("/Users/dj/Music/Warmup.wav".into());
+    w.rb.tracks.insert("r_local".into(), local);
+    w.rb.cues.insert("r_local".into(), vec![hot(0, 1000)]);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Warmup Set", &["r0", "r_local"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+
+    let opts = SyncOptions {
+        direction: Direction::Off,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts.clone());
+    assert!(p.held.is_empty(), "{p:#?}");
+    assert!(p
+        .ops
+        .iter()
+        .any(|o| matches!(o.action, Action::RegisterTrack { .. })));
+    assert!(!p
+        .ops
+        .iter()
+        .any(|o| matches!(o.action, Action::UpdateCues { .. })));
+    w.apply_and_advance(&p);
+    assert!(w.plan(all_caps(), opts).is_noop());
+}
+
+#[test]
+fn missing_media_items_and_incomplete_playlists_are_healed() {
+    let mut w = World::new(1);
+    w.rb.tracks.get_mut("r0").unwrap().local_path = Some("/Users/dj/Music/Tone 1.wav".into());
+    w.dj.tracks.get_mut("d0").unwrap().local_path = Some("/Users/dj/Music/Tone 1.wav".into());
+    w.dj.tracks.get_mut("d0").unwrap().title = Some("Tone 1".into());
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Breakbeat", &["r0"]));
+    w.dj.playlists
+        .insert("Q1".into(), pl("Q1", "Breakbeat", &["d0"]));
+    w.dj.playlist_index = Some(PlaylistIndex {
+        missing_media_items: ["d0".to_string()].into(),
+        incomplete_playlists: ["Q1".to_string()].into(),
+        ..Default::default()
+    });
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+
+    let opts = SyncOptions {
+        direction: Direction::Off,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts.clone());
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    assert!(p.ops.iter().any(|o| matches!(
+        &o.action,
+        Action::RegisterTrack {
+            target_native_id,
+            materialize_only: true,
+            ..
+        } if target_native_id == "d0"
+    )));
+    assert!(p.ops.iter().any(|o| matches!(
+        &o.action,
+        Action::RepairPlaylist {
+            playlist_native_id,
+            ..
+        } if playlist_native_id == "Q1"
+    )));
+    w.apply_and_advance(&p);
     assert!(w.plan(all_caps(), opts).is_noop());
 }

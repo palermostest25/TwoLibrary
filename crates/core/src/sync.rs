@@ -271,9 +271,16 @@ struct Ctx<'a> {
     track_native: BTreeMap<Side, HashMap<Uuid, String>>,
     pl_canon: BTreeMap<Side, HashMap<String, Uuid>>,
     pl_native: BTreeMap<Side, HashMap<Uuid, String>>,
-    /// Canonical tracks present in both libraries. Playlists are compared and
-    /// written over these; tracks one app lacks stay where they are.
+    /// Canonical tracks present in both libraries (including local tracks
+    /// scheduled for registration into djay in this plan). Playlists are
+    /// compared and written over these; tracks one app lacks stay where they are.
     shared: HashSet<Uuid>,
+    /// Target native track IDs scheduled for `Action::RegisterTrack` in this
+    /// plan (both newly imported local tracks and materialized `mediaItems`).
+    pending_tracks: BTreeSet<String>,
+    /// Newly-imported `(canonical, rb_native_id, dj_native_id)` pairs so
+    /// `plan_cues` can also sync their hot cues in the same pass.
+    pending_new_pairs: Vec<(Uuid, String, String)>,
     /// Playlists that may be read but not changed in one app, with why.
     readonly: HashMap<(Side, Uuid), String>,
     plan: Plan,
@@ -406,6 +413,7 @@ impl<'a> Ctx<'a> {
 
     fn op_label(&self, action: &Action, entity: &EntityRef) -> String {
         match action {
+            Action::RegisterTrack { .. } => action.summary(),
             Action::UpdateCues { changes, .. } => {
                 let parts: Vec<String> = changes
                     .iter()
@@ -476,15 +484,37 @@ impl<'a> Ctx<'a> {
     ) {
         let from = target.other();
         let label = self.op_label(&action, &entity);
-        let direction = match entity {
-            EntityRef::Playlist { .. } | EntityRef::PlaylistEntries { .. } => self
-                .input
-                .options
-                .playlist_direction
-                .unwrap_or(self.input.options.direction),
-            _ => self.input.options.direction,
+        let direction_ok = match &action {
+            Action::RegisterTrack {
+                materialize_only, ..
+            } => {
+                let cdir = self.input.options.direction;
+                let pdir = self.input.options.playlist_direction.unwrap_or(cdir);
+                cdir.allows_from(from)
+                    || pdir.allows_from(from)
+                    || (*materialize_only && pdir != Direction::Off)
+            }
+            Action::RepairPlaylist { .. } => {
+                let pdir = self
+                    .input
+                    .options
+                    .playlist_direction
+                    .unwrap_or(self.input.options.direction);
+                pdir != Direction::Off
+            }
+            _ => {
+                let direction = match entity {
+                    EntityRef::Playlist { .. } | EntityRef::PlaylistEntries { .. } => self
+                        .input
+                        .options
+                        .playlist_direction
+                        .unwrap_or(self.input.options.direction),
+                    _ => self.input.options.direction,
+                };
+                direction.allows_from(from)
+            }
         };
-        if !direction.allows_from(from) {
+        if !direction_ok {
             self.plan.held.push(Blocked {
                 entity,
                 target,
@@ -680,6 +710,8 @@ pub fn plan_sync(input: &SyncInput) -> Plan {
             .filter(|m| m.rekordbox.is_some() && m.djay.is_some())
             .map(|m| m.canonical_id)
             .collect(),
+        pending_tracks: BTreeSet::new(),
+        pending_new_pairs: Vec::new(),
         readonly: HashMap::new(),
         plan: Plan {
             plan_id: String::new(),
@@ -751,11 +783,329 @@ pub fn plan_sync(input: &SyncInput) -> Plan {
             return ctx.plan;
         }
     }
+    plan_register_djay_tracks(&mut ctx);
     plan_cues(&mut ctx);
     plan_playlists(&mut ctx);
     let mut plan = ctx.plan;
     plan.seal();
     plan
+}
+
+fn deterministic_uuid(tag: &str, key: &str) -> Uuid {
+    let d = crate::digest::json_digest(&(tag, key));
+    let mut bytes = [0u8; 16];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&d[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn file_stem(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let stem = match name.rfind('.') {
+        Some(i) if i > 0 => &name[..i],
+        _ => name,
+    };
+    let s = stem.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// Plan `Action::RegisterTrack` ops for djay Pro:
+/// 1. Materialize missing `mediaItems` rows for existing local djay tracks
+///    referenced by playlists (fixes blank rows in djay Pro).
+/// 2. Import unmatched local rekordbox tracks referenced by synced playlists
+///    or carrying hot cues, and expose them to `plan_cues` and `plan_playlists`.
+fn plan_register_djay_tracks(ctx: &mut Ctx) {
+    if !ctx.caps(Side::Djay).contains(&Capability::RegisterTrack) {
+        return;
+    }
+    let input = ctx.input;
+    if input
+        .djay
+        .playlist_index
+        .as_ref()
+        .is_some_and(|i| i.problem.is_some())
+    {
+        return;
+    }
+    let cdir = input.options.direction;
+    let pdir = input.options.playlist_direction.unwrap_or(cdir);
+    let pl_to_djay = pdir.allows_from(Side::Rekordbox);
+    let cue_to_djay = cdir.allows_from(Side::Rekordbox);
+    let pl_active = pdir != Direction::Off;
+
+    // 1. Materialize existing djay tracks that have no `mediaItems` collection row.
+    if pl_active {
+        if let Some(idx) = &input.djay.playlist_index {
+            if !idx.missing_media_items.is_empty() {
+                let mut needed: BTreeSet<String> = BTreeSet::new();
+                for m in input.playlists {
+                    if input.options.excluded_playlists.contains(&m.canonical_id) {
+                        continue;
+                    }
+                    if let Some(dp) = m.djay.as_ref().and_then(|id| input.djay.playlists.get(id)) {
+                        if dp.kind == PlaylistKind::Static
+                            && dp.is_writable()
+                            && !idx.inconsistent.contains(&dp.native_id)
+                        {
+                            for e in &dp.entries {
+                                if idx.missing_media_items.contains(&e.track_native_id) {
+                                    needed.insert(e.track_native_id.clone());
+                                }
+                            }
+                        }
+                    }
+                    if pl_to_djay {
+                        if let Some(rp) = m
+                            .rekordbox
+                            .as_ref()
+                            .and_then(|id| input.rekordbox.playlists.get(id))
+                        {
+                            if rp.kind == PlaylistKind::Static {
+                                for e in &rp.entries {
+                                    if let Some(c) =
+                                        ctx.track_canon[&Side::Rekordbox].get(&e.track_native_id)
+                                    {
+                                        if let Some(did) = ctx.track_native[&Side::Djay].get(c) {
+                                            if idx.missing_media_items.contains(did) {
+                                                needed.insert(did.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for did in needed {
+                    let Some(dj_track) = input.djay.tracks.get(&did) else {
+                        continue;
+                    };
+                    if dj_track.deleted || dj_track.is_streaming {
+                        continue;
+                    }
+                    let existing_canon = ctx.track_canon[&Side::Djay].get(&did).copied();
+                    let rid = existing_canon
+                        .and_then(|c| ctx.track_native[&Side::Rekordbox].get(&c))
+                        .cloned();
+                    let rb_track = rid.as_deref().and_then(|id| input.rekordbox.tracks.get(id));
+                    let local_path = dj_track
+                        .local_path
+                        .clone()
+                        .or_else(|| rb_track.and_then(|t| t.local_path.clone()));
+                    if local_path.is_none() {
+                        continue;
+                    }
+                    let title = dj_track
+                        .title
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            rb_track
+                                .and_then(|t| t.title.clone())
+                                .filter(|s| !s.trim().is_empty())
+                        })
+                        .or_else(|| local_path.as_deref().and_then(file_stem))
+                        .unwrap_or_else(|| "Untitled".into());
+                    let artist = dj_track
+                        .artist
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            rb_track
+                                .and_then(|t| t.artist.clone())
+                                .filter(|s| !s.trim().is_empty())
+                        });
+                    let album = dj_track
+                        .album
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            rb_track
+                                .and_then(|t| t.album.clone())
+                                .filter(|s| !s.trim().is_empty())
+                        });
+                    let duration_ms = dj_track
+                        .duration_ms
+                        .or_else(|| rb_track.and_then(|t| t.duration_ms));
+                    let canonical = existing_canon
+                        .unwrap_or_else(|| deterministic_uuid("twolibrary:djay:materialize", &did));
+                    let before = ctx.plan.ops.len();
+                    ctx.push_op(
+                        Side::Djay,
+                        vec![Capability::RegisterTrack],
+                        Action::RegisterTrack {
+                            canonical,
+                            source_native_id: rid,
+                            target_native_id: did.clone(),
+                            materialize_only: true,
+                            title,
+                            artist,
+                            album,
+                            duration_ms,
+                            local_path,
+                        },
+                        "Add collection entry so playlist tracks display in djay Pro".into(),
+                        EntityRef::Track { track: canonical },
+                    );
+                    if ctx.plan.ops.len() > before {
+                        ctx.pending_tracks.insert(did);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Import unmatched local rekordbox tracks into djay Pro.
+    if !(pl_to_djay || cue_to_djay) {
+        return;
+    }
+    let mut needed_rb: BTreeSet<String> = BTreeSet::new();
+    if pl_to_djay {
+        let idx = input.djay.playlist_index.as_ref();
+        for m in input.playlists {
+            if input.options.excluded_playlists.contains(&m.canonical_id) {
+                continue;
+            }
+            let Some(rp) = m
+                .rekordbox
+                .as_ref()
+                .and_then(|id| input.rekordbox.playlists.get(id))
+            else {
+                continue;
+            };
+            if rp.kind != PlaylistKind::Static {
+                continue;
+            }
+            let dp = m.djay.as_ref().and_then(|id| input.djay.playlists.get(id));
+            if let Some(d) = dp {
+                if !d.is_writable()
+                    || idx.is_some_and(|i| {
+                        i.unlisted.contains(&d.native_id) || i.inconsistent.contains(&d.native_id)
+                    })
+                {
+                    continue;
+                }
+                // If this is a first comparison where the user explicitly asked
+                // djay to win playlists, don't import rekordbox-only tracks for it.
+                if pdir == Direction::Both
+                    && !input.baseline.playlists.contains_key(&m.canonical_id)
+                    && input.options.initial_source_playlists == Some(Side::Djay)
+                {
+                    continue;
+                }
+            } else {
+                let existed_in_djay = m.djay.is_some()
+                    || input
+                        .baseline
+                        .playlists
+                        .get(&m.canonical_id)
+                        .is_some_and(|b| b.djay.is_some());
+                if existed_in_djay || !input.options.create_missing_playlists {
+                    continue;
+                }
+            }
+            for e in &rp.entries {
+                let already_shared = ctx.track_canon[&Side::Rekordbox]
+                    .get(&e.track_native_id)
+                    .is_some_and(|c| ctx.shared.contains(c));
+                if !already_shared {
+                    needed_rb.insert(e.track_native_id.clone());
+                }
+            }
+        }
+    }
+    if cue_to_djay {
+        for (rid, cues) in &input.rekordbox.cues {
+            if !cues.iter().any(|c| c.kind.is_hot()) {
+                continue;
+            }
+            let already_shared = ctx.track_canon[&Side::Rekordbox]
+                .get(rid)
+                .is_some_and(|c| ctx.shared.contains(c));
+            if !already_shared {
+                needed_rb.insert(rid.clone());
+            }
+        }
+    }
+    for rid in needed_rb {
+        let Some(t) = input.rekordbox.tracks.get(&rid) else {
+            continue;
+        };
+        if t.deleted || t.is_streaming {
+            continue;
+        }
+        let Some(local_path) = t.local_path.as_deref() else {
+            continue;
+        };
+        let canonical = ctx.track_canon[&Side::Rekordbox]
+            .get(&rid)
+            .copied()
+            .unwrap_or_else(|| {
+                deterministic_uuid(
+                    "twolibrary:track",
+                    &format!("{}:{rid}", input.rekordbox.source.instance_id),
+                )
+            });
+        let path_key =
+            crate::paths::compare_key(local_path, crate::paths::default_case_rule(local_path));
+        let mut target_id =
+            crate::digest::json_digest(&("twolibrary:djay:track", &path_key))[..32].to_string();
+        if input.djay.tracks.contains_key(&target_id) || ctx.pending_tracks.contains(&target_id) {
+            target_id = crate::digest::json_digest(&("twolibrary:djay:track:alt", &path_key, &rid))
+                [..32]
+                .to_string();
+        }
+        let title = t
+            .title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| file_stem(local_path))
+            .unwrap_or_else(|| "Untitled".into());
+        let artist = t.artist.clone().filter(|s| !s.trim().is_empty());
+        let album = t.album.clone().filter(|s| !s.trim().is_empty());
+        let before = ctx.plan.ops.len();
+        ctx.push_op(
+            Side::Djay,
+            vec![Capability::RegisterTrack],
+            Action::RegisterTrack {
+                canonical,
+                source_native_id: Some(rid.clone()),
+                target_native_id: target_id.clone(),
+                materialize_only: false,
+                title,
+                artist,
+                album,
+                duration_ms: t.duration_ms,
+                local_path: Some(local_path.to_string()),
+            },
+            "Import local rekordbox track into djay Pro".into(),
+            EntityRef::Track { track: canonical },
+        );
+        if ctx.plan.ops.len() > before {
+            ctx.track_canon
+                .get_mut(&Side::Rekordbox)
+                .unwrap()
+                .insert(rid.clone(), canonical);
+            ctx.track_native
+                .get_mut(&Side::Rekordbox)
+                .unwrap()
+                .insert(canonical, rid.clone());
+            ctx.track_canon
+                .get_mut(&Side::Djay)
+                .unwrap()
+                .insert(target_id.clone(), canonical);
+            ctx.track_native
+                .get_mut(&Side::Djay)
+                .unwrap()
+                .insert(canonical, target_id.clone());
+            ctx.shared.insert(canonical);
+            ctx.pending_tracks.insert(target_id.clone());
+            ctx.pending_new_pairs.push((canonical, rid, target_id));
+        }
+    }
 }
 
 fn plan_cues(ctx: &mut Ctx) {
@@ -764,21 +1114,39 @@ fn plan_cues(ctx: &mut Ctx) {
         return;
     }
     let one_way = input.options.direction.source_side();
-    for m in input.tracks {
-        let (Some(rid), Some(did)) = (&m.rekordbox, &m.djay) else {
+    let mut pairs: Vec<(Uuid, String, String, bool)> = input
+        .tracks
+        .iter()
+        .filter_map(|m| {
+            let (Some(rid), Some(did)) = (&m.rekordbox, &m.djay) else {
+                return None;
+            };
+            Some((m.canonical_id, rid.clone(), did.clone(), false))
+        })
+        .collect();
+    for (c, rid, did) in &ctx.pending_new_pairs {
+        pairs.push((*c, rid.clone(), did.clone(), true));
+    }
+    let empty_cues: Vec<Cue> = Vec::new();
+    for (canonical_id, rid, did, is_new_djay) in pairs {
+        let Some(rc) = input.rekordbox.cues.get(&rid) else {
             continue;
         };
-        let (Some(rc), Some(dc)) = (input.rekordbox.cues.get(rid), input.djay.cues.get(did)) else {
-            continue;
+        let dc = if is_new_djay {
+            &empty_cues
+        } else {
+            let Some(c) = input.djay.cues.get(&did) else {
+                continue;
+            };
+            c
         };
         let (Ok(ri), Ok(di)) = (index_cues(rc), index_cues(dc)) else {
             ctx.plan.notes.push(format!(
-                "track {} has two cues in one slot on one side; skipped",
-                m.canonical_id
+                "track {canonical_id} has two cues in one slot on one side; skipped"
             ));
             continue;
         };
-        let base = input.baseline.cues.get(&m.canonical_id);
+        let base = input.baseline.cues.get(&canonical_id);
         let (bri, bdi) = match base {
             Some(b) => match (index_cues(&b.rekordbox), index_cues(&b.djay)) {
                 (Ok(x), Ok(y)) => (Some(x), Some(y)),
@@ -806,7 +1174,7 @@ fn plan_cues(ctx: &mut Ctx) {
             let r = ri.get(k);
             let d = di.get(k);
             let entity = EntityRef::TrackCue {
-                track: m.canonical_id,
+                track: canonical_id,
                 slot: k.clone(),
             };
             match (&bri, &bdi) {
@@ -904,7 +1272,7 @@ fn plan_cues(ctx: &mut Ctx) {
                     .unwrap_or_default();
                 let action = Action::UpdateCues {
                     track_native_id: native.clone(),
-                    canonical: m.canonical_id,
+                    canonical: canonical_id,
                     changes: vec![c.clone()],
                 };
                 ctx.push_op(
@@ -913,7 +1281,7 @@ fn plan_cues(ctx: &mut Ctx) {
                     action,
                     "cue changed in the other app".into(),
                     EntityRef::TrackCue {
-                        track: m.canonical_id,
+                        track: canonical_id,
                         slot: c.key,
                     },
                 );
@@ -930,11 +1298,11 @@ fn plan_cues(ctx: &mut Ctx) {
                     );
                 }
                 let entity = EntityRef::Track {
-                    track: m.canonical_id,
+                    track: canonical_id,
                 };
                 let action = Action::UpdateCues {
                     track_native_id: native.clone(),
-                    canonical: m.canonical_id,
+                    canonical: canonical_id,
                     changes: ok,
                 };
                 ctx.push_op(
@@ -1069,6 +1437,7 @@ fn plan_playlists(ctx: &mut Ctx) {
                 let rs = ctx.project(Side::Rekordbox, r);
                 let ds = ctx.project(Side::Djay, d);
                 plan_pair(ctx, c, r, d, &rs, &ds, base);
+                maybe_repair_incomplete(ctx, c, d);
             }
             (Some(one), None) | (None, Some(one)) => {
                 let have = if rp.is_some() {
@@ -1231,6 +1600,9 @@ fn plan_playlists(ctx: &mut Ctx) {
                         created.insert((missing, c), id);
                     }
                 }
+                if have == Side::Djay {
+                    maybe_repair_incomplete(ctx, c, one);
+                }
             }
             (None, None) => {}
         }
@@ -1245,6 +1617,63 @@ fn plan_playlists(ctx: &mut Ctx) {
             "{flattened_folders} folders cannot be created in the other app yet; their playlists are created at the top level, named with the folder path (\"Folder{FOLDER_SEPARATOR}Playlist\")"
         ));
     }
+}
+
+fn maybe_repair_incomplete(ctx: &mut Ctx, c: Uuid, d: &Playlist) {
+    let Some(idx) = &ctx.input.djay.playlist_index else {
+        return;
+    };
+    if idx.problem.is_some()
+        || !idx.incomplete_playlists.contains(&d.native_id)
+        || !d.is_writable()
+        || d.kind != PlaylistKind::Static
+    {
+        return;
+    }
+    let already_rebuilding = ctx.plan.ops.iter().any(|o| {
+        o.target == Side::Djay
+            && matches!(
+                &o.action,
+                Action::SetPlaylistEntries {
+                    playlist_native_id,
+                    ..
+                } | Action::DeletePlaylist {
+                    playlist_native_id,
+                    ..
+                } | Action::RepairPlaylist {
+                    playlist_native_id,
+                    ..
+                } if playlist_native_id == &d.native_id
+            )
+    });
+    if already_rebuilding {
+        return;
+    }
+    // Only repair if every track in this playlist already has (or is about to
+    // receive) a `mediaItems` collection row.
+    let all_ready = d.entries.iter().all(|e| {
+        !idx.missing_media_items.contains(&e.track_native_id)
+            || ctx.pending_tracks.contains(&e.track_native_id)
+    });
+    if !all_ready {
+        return;
+    }
+    ctx.push_op(
+        Side::Djay,
+        vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+        Action::RepairPlaylist {
+            playlist_native_id: d.native_id.clone(),
+            canonical: c,
+            expected_name: d.name.clone(),
+            expected_entries: d
+                .entries
+                .iter()
+                .map(|e| e.track_native_id.clone())
+                .collect(),
+        },
+        "Reconnect playlist track links in djay Pro so songs display properly".into(),
+        EntityRef::Playlist { playlist: c },
+    );
 }
 
 fn plan_pair(
@@ -1509,7 +1938,7 @@ pub fn advance_baseline(
     for op in &plan.ops {
         if failed_ops.contains(&op.op_id) {
             match &op.action {
-                Action::UpdateCues { canonical, .. } => {
+                Action::RegisterTrack { canonical, .. } | Action::UpdateCues { canonical, .. } => {
                     freeze(&EntityRef::Track { track: *canonical })
                 }
                 Action::SetPlaylistEntries { canonical, .. }
@@ -1705,6 +2134,53 @@ pub fn record_created(
 ) {
     if let Some(m) = playlists.iter_mut().find(|m| m.canonical_id == canonical) {
         m.set_native(side, Some(native_id));
+    }
+}
+
+/// Record newly registered tracks in the persistent track mapping list so
+/// subsequent scans and baseline updates pair them immediately.
+pub fn record_registered_tracks(
+    tracks: &mut Vec<TrackMapping>,
+    plan: &Plan,
+    side: Side,
+    registered: &BTreeMap<Uuid, String>,
+) {
+    for op in &plan.ops {
+        if op.target != side {
+            continue;
+        }
+        let Action::RegisterTrack {
+            canonical,
+            source_native_id,
+            ..
+        } = &op.action
+        else {
+            continue;
+        };
+        let Some(target_id) = registered.get(canonical) else {
+            continue;
+        };
+        if let Some(m) = tracks.iter_mut().find(|m| m.canonical_id == *canonical) {
+            match side {
+                Side::Rekordbox => m.rekordbox = Some(target_id.clone()),
+                Side::Djay => m.djay = Some(target_id.clone()),
+            }
+            m.verified = true;
+            continue;
+        }
+        if let Some(src_id) = source_native_id {
+            let (rekordbox, djay) = match side {
+                Side::Djay => (Some(src_id.clone()), Some(target_id.clone())),
+                Side::Rekordbox => (Some(target_id.clone()), Some(src_id.clone())),
+            };
+            tracks.push(TrackMapping {
+                canonical_id: *canonical,
+                rekordbox,
+                djay,
+                verified: true,
+                method: crate::matching::MatchMethod::ExactPath,
+            });
+        }
     }
 }
 

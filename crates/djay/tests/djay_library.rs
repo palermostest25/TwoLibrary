@@ -1146,3 +1146,361 @@ fn browser_index_tolerates_quirks_and_repairs_unlisted_playlists() {
         "missing parentUUID healed during repair"
     );
 }
+
+#[test]
+fn register_track_writes_media_items_entities_locations_edges_and_invalidates_yap2() {
+    use twolibrary_core::cue::{Cue, CueKind, CueSlotKey};
+    use twolibrary_core::plan::CueChange;
+    use twolibrary_djay::library::{ALBUMS, ARTISTS, MEDIA_ITEMS, PLAYLISTS};
+    use twolibrary_djay::tsaf;
+
+    let (d, db) = indexed_library();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        for (ext, tag) in [
+            ("mediaItemsView", "12"),
+            ("mediaView", "12"),
+            ("searchIndex", "12"),
+            ("relationship", "12"),
+            ("mediaItemPlaylistView", "12"),
+            ("cloudKit", "keep-ck-7"),
+        ] {
+            conn.execute(
+                "INSERT INTO yap2(extension, key, data) VALUES (?1, 'versionTag', ?2)",
+                rusqlite::params![ext, tag],
+            )
+            .unwrap();
+        }
+    }
+
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    let track_canon = uuid::Uuid::from_u128(301);
+    let track_key = "0123456789abcdef0123456789abcdef".to_string();
+    let pl_canon = uuid::Uuid::from_u128(302);
+    let cue = Cue {
+        kind: CueKind::HotCue,
+        slot: Some(0),
+        start_us: 3_500_000,
+        end_us: None,
+        label: Some("Intro".into()),
+        color: None,
+        source_key: None,
+        native: Default::default(),
+    };
+
+    let res = apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[
+            op(
+                Action::CreatePlaylist {
+                    canonical: pl_canon,
+                    parent_native_id: None,
+                    name: "Breakbeat".into(),
+                    kind: PlaylistKind::Static,
+                    entries: vec!["a1".into(), track_key.clone()],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+            op(
+                Action::UpdateCues {
+                    track_native_id: track_key.clone(),
+                    canonical: track_canon,
+                    changes: vec![CueChange {
+                        key: CueSlotKey::Hot(0),
+                        before: None,
+                        after: Some(cue),
+                    }],
+                },
+                vec![Capability::WriteHotCues, Capability::WriteCueLabels],
+            ),
+            // Placed last intentionally to verify writer executes RegisterTrack first.
+            op(
+                Action::RegisterTrack {
+                    canonical: track_canon,
+                    source_native_id: Some("rb-99".into()),
+                    target_native_id: track_key.clone(),
+                    materialize_only: false,
+                    title: "Amen Break".into(),
+                    artist: Some("The Winstons".into()),
+                    album: Some("Color Him Father".into()),
+                    duration_ms: Some(156_500),
+                    local_path: Some("/Users/dj/Music/Amen Break.mp3".into()),
+                },
+                vec![Capability::RegisterTrack],
+            ),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(res.registered.get(&track_canon), Some(&track_key));
+    let pl_id = res.created[&pl_canon].clone();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none(), "{:?}", idx.problem);
+    assert!(idx.unlisted.is_empty(), "{:?}", idx.unlisted);
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(
+        idx.incomplete_playlists.is_empty(),
+        "{:?}",
+        idx.incomplete_playlists
+    );
+    assert!(
+        idx.missing_media_items.is_empty(),
+        "{:?}",
+        idx.missing_media_items
+    );
+
+    let t = &after.snapshot.tracks[&track_key];
+    assert_eq!(t.title.as_deref(), Some("Amen Break"));
+    assert_eq!(t.artist.as_deref(), Some("The Winstons"));
+    assert_eq!(t.album.as_deref(), Some("Color Him Father"));
+    assert_eq!(
+        t.local_path.as_deref(),
+        Some("/Users/dj/Music/Amen Break.mp3")
+    );
+    assert_eq!(
+        t.location_raw.as_deref(),
+        Some("file:///Users/dj/Music/Amen%20Break.mp3")
+    );
+    assert_eq!(after.snapshot.cues[&track_key].len(), 1);
+    assert_eq!(after.snapshot.playlists[&pl_id].entries.len(), 2);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    // Verify ADCMediaItem fields, artist/album rows, location index, media edges, root childUUIDs, yap2.
+    let item_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection=?1 AND key=?2",
+            rusqlite::params![MEDIA_ITEMS, &track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let item_doc = tsaf::decode(&item_blob).unwrap();
+    let item_obj = item_doc.root.as_object().unwrap();
+    assert_eq!(item_obj.class, "ADCMediaItem");
+    assert_eq!(item_obj.str("originSourceID"), Some("file"));
+    assert_eq!(item_obj.str("contentType"), Some("public.mp3"));
+    assert!(item_obj.get("addedDate").is_some());
+
+    let artists_n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM database2 WHERE collection=?1",
+            [ARTISTS],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let albums_n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM database2 WHERE collection=?1",
+            [ALBUMS],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(artists_n, 1);
+    assert_eq!(albums_n, 1);
+
+    let loc_rid: i64 = conn
+        .query_row(
+            "SELECT rowid FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+            [&track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loc_name: String = conn
+        .query_row(
+            "SELECT fileName FROM secondaryIndex_mediaItemLocationIndex WHERE rowid=?1",
+            [loc_rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(loc_name, "Amen Break.mp3");
+
+    let media_rid: i64 = conn
+        .query_row(
+            "SELECT rowid FROM database2 WHERE collection='mediaItems' AND key=?1",
+            [&track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let media_edges: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM relationship_relationship WHERE name='mediaItemPlaylistItemMediaItem' AND CAST(dst AS INTEGER)=?1",
+            [media_rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(media_edges, 1);
+
+    let root_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection=?1 AND key=?2",
+            rusqlite::params![PLAYLISTS, twolibrary_djay::index::ROOT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let root_doc = tsaf::decode(&root_blob).unwrap();
+    let children: Vec<&str> = root_doc
+        .root
+        .as_object()
+        .unwrap()
+        .get("childUUIDs")
+        .unwrap()
+        .as_items()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(children.contains(&"P-orig"), "{children:?}");
+    assert!(children.contains(&pl_id.as_str()), "{children:?}");
+
+    for ext in [
+        "mediaItemsView",
+        "mediaView",
+        "searchIndex",
+        "relationship",
+        "mediaItemPlaylistView",
+    ] {
+        let tag: String = conn
+            .query_row(
+                "SELECT data FROM yap2 WHERE extension=?1 AND key='versionTag'",
+                [ext],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag, "0", "expected versionTag reset for {ext}");
+    }
+    let ck_tag: String = conn
+        .query_row(
+            "SELECT data FROM yap2 WHERE extension='cloudKit' AND key='versionTag'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ck_tag, "keep-ck-7", "cloudKit versionTag must not change");
+}
+
+#[test]
+fn repair_listed_incomplete_playlist_materializes_media_item_and_preserves_bookmark() {
+    use twolibrary_djay::tsaf::{self, Value};
+
+    let (d, db) = indexed_library();
+    let bookmark_bytes = b"book-preserved-macos-bookmark-blob".to_vec();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        // Attach a macOS urlBookmarkData to a1's localMediaItemLocations row,
+        // and strip a1 from mediaItems + strip P-orig's mediaItemPlaylistItemMediaItem edge
+        // (simulating the blank playlist rows produced by v0.5.0).
+        let loc_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key='a1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut loc_doc = tsaf::decode(&loc_blob).unwrap();
+        loc_doc
+            .root
+            .as_object_mut()
+            .unwrap()
+            .set("urlBookmarkData", Value::Data(bookmark_bytes.clone()));
+        let updated_loc = tsaf::encode(&loc_doc).unwrap();
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='localMediaItemLocations' AND key='a1'",
+            [updated_loc],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM database2 WHERE collection='mediaItems' AND key='a1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM relationship_relationship WHERE name='mediaItemPlaylistItemMediaItem'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let before = read_path(&db, Default::default()).unwrap();
+    let idx = before.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(idx.unlisted.is_empty(), "{:?}", idx.unlisted);
+    assert!(idx.missing_media_items.contains("a1"));
+    assert!(idx.incomplete_playlists.contains("P-orig"));
+
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[
+            op(
+                Action::RegisterTrack {
+                    canonical: uuid::Uuid::from_u128(401),
+                    source_native_id: None,
+                    target_native_id: "a1".into(),
+                    materialize_only: true,
+                    title: "Tone 1".into(),
+                    artist: Some("Tone Generator".into()),
+                    album: None,
+                    duration_ms: Some(60_000),
+                    local_path: Some("/Users/test/Music/tone 1.wav".into()),
+                },
+                vec![Capability::RegisterTrack],
+            ),
+            op(
+                Action::RepairPlaylist {
+                    playlist_native_id: "P-orig".into(),
+                    canonical: uuid::Uuid::from_u128(402),
+                    expected_name: "Playlist 1".into(),
+                    expected_entries: vec!["a1".into()],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+        ],
+    )
+    .unwrap();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none(), "{:?}", idx.problem);
+    assert!(idx.unlisted.is_empty(), "{:?}", idx.unlisted);
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(
+        idx.incomplete_playlists.is_empty(),
+        "{:?}",
+        idx.incomplete_playlists
+    );
+    assert!(!idx.missing_media_items.contains("a1"));
+
+    // Existing bookmark data in localMediaItemLocations must remain untouched.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let loc_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key='a1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loc_doc = tsaf::decode(&loc_blob).unwrap();
+    assert_eq!(
+        loc_doc.root.as_object().unwrap().get("urlBookmarkData"),
+        Some(&Value::Data(bookmark_bytes))
+    );
+    // No duplicate playlist entry in view_mediaItemPlaylistsView.
+    assert_eq!(
+        read_view_rowids(
+            &conn,
+            "view_mediaItemPlaylistsView",
+            twolibrary_djay::index::ROOT
+        )
+        .len(),
+        1
+    );
+}
