@@ -53,6 +53,23 @@ pub(crate) fn is_smart_field(name: &str) -> bool {
         || l.contains("query")
 }
 
+/// `ADCMediaItem` fields whose ObjC property type in djay Pro is `NSOrderedSet`
+/// (TSAF tag `0x0c`), never `NSSet` (`0x0b`).
+pub(crate) const MEDIA_ITEM_ORDERED_SET_FIELDS: [&str; 3] =
+    ["artistUUIDs", "genreUUIDs", "albumArtistUUIDs"];
+
+pub(crate) fn has_bad_ordered_set_tag(o: &Object) -> bool {
+    if o.class != "ADCMediaItem" {
+        return false;
+    }
+    MEDIA_ITEM_ORDERED_SET_FIELDS.iter().any(|field| {
+        matches!(
+            o.get(field),
+            Some(Value::Array { tag, .. }) if *tag != tsaf::TAG_ORDERED_SET
+        )
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DjayError {
     #[error("not a djay library: {0}")]
@@ -71,6 +88,12 @@ pub struct RecordFacts {
     pub user_data_present: BTreeSet<String>,
     /// Track keys that have a collection record in `mediaItems` (`ADCMediaItem`).
     pub media_items: BTreeSet<String>,
+    /// `mediaItems` keys whose `NSOrderedSet` fields (`artistUUIDs`,
+    /// `genreUUIDs`, `albumArtistUUIDs`) have a wrong TSAF tag (e.g. `0x0b`).
+    pub repairable_media_items: BTreeSet<String>,
+    /// `mediaItems` keys in a bookmark-using library whose local location has
+    /// `file://` without `urlBookmarkData` or `third-party:rekordbox:`.
+    pub unlinked_local_tracks: BTreeSet<String>,
     /// Playlist uuid -> raw parentUUID (may reference a root container).
     pub raw_parent: BTreeMap<String, String>,
     /// YapDatabase extensions registered in `yap2` (views, indexes, ...).
@@ -601,7 +624,13 @@ pub(crate) fn read_current(
     }
     sources.push((cols.user_data.clone(), false));
     let mut user_data_rows: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut has_any_bookmark = false;
+    let mut linked_locations: BTreeSet<String> = BTreeSet::new();
+    let mut local_file_locations: BTreeSet<String> = BTreeSet::new();
     for (coll, is_identity) in &sources {
+        let is_location_coll = cols.locations.iter().any(|c| c == coll);
+        let is_local_location_coll =
+            is_location_coll && coll.to_ascii_lowercase().contains("local");
         let mut st =
             conn.prepare("SELECT key, data, metadata FROM database2 WHERE collection = ?1")?;
         let rows: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = st
@@ -618,6 +647,9 @@ pub(crate) fn read_current(
             if let Some(d) = decode(coll, &key, &b) {
                 if *coll == cols.media_items {
                     if let Some(o) = d.root.as_object() {
+                        if has_bad_ordered_set_tag(o) {
+                            facts.repairable_media_items.insert(key.clone());
+                        }
                         if g.artist.is_none() {
                             if let Some(ids) = o.get("artistUUIDs").and_then(|v| v.as_items()) {
                                 let names: Vec<&str> = ids
@@ -636,6 +668,34 @@ pub(crate) fn read_current(
                             }
                         }
                     }
+                } else if is_location_coll {
+                    if let Some(o) = d.root.as_object() {
+                        let has_bm = o.get("urlBookmarkData").is_some();
+                        let uris = o.get("sourceURIs").and_then(|v| v.as_items());
+                        let has_rb = uris.is_some_and(|items| {
+                            items.iter().any(|v| {
+                                v.as_str()
+                                    .is_some_and(|s| s.starts_with("third-party:rekordbox:"))
+                            })
+                        });
+                        if has_bm {
+                            has_any_bookmark = true;
+                        }
+                        if has_bm || has_rb {
+                            linked_locations.insert(key.clone());
+                        }
+                        if is_local_location_coll
+                            && uris.is_some_and(|items| {
+                                items.iter().any(|v| {
+                                    v.as_str().is_some_and(|s| {
+                                        s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+                                    })
+                                })
+                            })
+                        {
+                            local_file_locations.insert(key.clone());
+                        }
+                    }
                 }
                 gather(&d.root, g, 0);
             }
@@ -649,6 +709,13 @@ pub(crate) fn read_current(
             }
             if *coll == cols.user_data {
                 user_data_rows.push((key, b));
+            }
+        }
+    }
+    if has_any_bookmark {
+        for key in &facts.media_items {
+            if local_file_locations.contains(key) && !linked_locations.contains(key) {
+                facts.unlinked_local_tracks.insert(key.clone());
             }
         }
     }
@@ -941,11 +1008,14 @@ pub(crate) fn read_current(
         } else if !index.unlisted.is_empty()
             || !index.inconsistent.is_empty()
             || !index.incomplete_playlists.is_empty()
+            || !index.repairable_media_items.is_empty()
+            || !index.unlinked_local_tracks.is_empty()
         {
             snap.warnings.push(format!(
-                "djay playlist browser: {} unlisted, {} needing media links, {} with inconsistent links",
+                "djay playlist browser: {} unlisted, {} needing media links, {} tracks needing repair, {} with inconsistent links",
                 index.unlisted.len(),
                 index.incomplete_playlists.len(),
+                index.repairable_media_items.len() + index.unlinked_local_tracks.len(),
                 index.inconsistent.len()
             ));
         }

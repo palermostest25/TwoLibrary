@@ -12,7 +12,7 @@
 //! ```text
 //! header  "TSAF" u16le v1 u16le v2 u64le container_count u32le string_count
 //! 0x00 end of object               0x02 u8 int (variant)    0x05 u8 string back-reference
-//! 0x08 NUL-terminated UTF-8 string 0x0a/0x0b/0x0c array: pad4 u32 count, values
+//! 0x08 NUL-terminated UTF-8 string 0x0a NSArray / 0x0b NSSet / 0x0c NSOrderedSet: pad4 u32 count, values
 //! 0x0d true  0x0e false            0x0f u8 int              0x10 pad2 u16 int
 //! 0x11 pad4 u32 int                0x13 pad4 f32            0x14 pad8 f64 (not a container)
 //! 0x15 pad4 u32 len, bytes, pad4   0x19/0x1a set: pad4 u32 count, values
@@ -33,6 +33,13 @@ pub const HEADER_LEN: usize = 20;
 pub const MAX_BLOB: usize = 16 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 48;
 pub const MAX_STRING: usize = 256 * 1024;
+
+/// TSAF tag for `NSArray` (e.g. `ADCMediaItemUserData.cuePoints`).
+pub const TAG_ARRAY: u8 = 0x0a;
+/// TSAF tag for `NSSet` (e.g. `titleIDs`, `sourceURIs`, `userChangedCloudKeys`).
+pub const TAG_SET: u8 = 0x0b;
+/// TSAF tag for `NSOrderedSet` (e.g. `ADCMediaItem.artistUUIDs`, `childUUIDs`, `itemUUIDs`).
+pub const TAG_ORDERED_SET: u8 = 0x0c;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TsafError {

@@ -257,14 +257,14 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
                         (
                             Some("titleIDs".into()),
                             Value::Array {
-                                tag: 0x0b,
+                                tag: tsaf::TAG_SET,
                                 items: vec![tid.root],
                             },
                         ),
                         (
                             Some("cuePoints".into()),
                             Value::Array {
-                                tag: 0x0a,
+                                tag: tsaf::TAG_ARRAY,
                                 items: vec![],
                             },
                         ),
@@ -295,7 +295,7 @@ fn apply_cue_changes(conn: &Connection, key: &str, changes: &[CueChange]) -> Res
         root.set(
             "cuePoints",
             Value::Array {
-                tag: 0x0a,
+                tag: tsaf::TAG_ARRAY,
                 items: vec![],
             },
         );
@@ -516,6 +516,7 @@ fn build_title_id_value(
 fn register_track(
     conn: &Connection,
     key: &str,
+    source_native_id: Option<&str>,
     title: &str,
     artist: Option<&str>,
     album: Option<&str>,
@@ -527,6 +528,10 @@ fn register_track(
     album_cache: &mut BTreeMap<String, String>,
 ) -> Result<(), TxnError> {
     let c = cols();
+    let rb_uri = source_native_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| format!("third-party:rekordbox:track:{id}"));
 
     // 1. Preserve an existing `ADCMediaItemTitleID` when present, or create one.
     let mut existing_title_id = None;
@@ -559,107 +564,200 @@ fn register_track(
         touched.insert((primary, key.to_string()));
     }
 
-    // 2. Create `ADCMediaItem` in `mediaItems` if absent.
-    if load(conn, &c.media_items, key)?.is_none() {
-        let mut fields = vec![
-            (Some("uuid".into()), Value::Str(key.into())),
-            (Some("titleID".into()), title_id_val.clone()),
-            (Some("title".into()), Value::Str(title.into())),
-        ];
-        if let Some(a) = artist.map(str::trim).filter(|s| !s.is_empty()) {
-            let aid = ensure_entity(conn, &c.artists, "ADCMediaArtist", a, artist_cache, touched)?;
+    // 2. Create `ADCMediaItem` in `mediaItems` if absent, or repair any
+    //    `NSOrderedSet` fields (`artistUUIDs`, etc.) that were stored with a
+    //    wrong TSAF tag (such as v0.6.0's `NSSet` `0x0b`).
+    match load(conn, &c.media_items, key)? {
+        None => {
+            let mut fields = vec![
+                (Some("uuid".into()), Value::Str(key.into())),
+                (Some("titleID".into()), title_id_val.clone()),
+                (Some("title".into()), Value::Str(title.into())),
+            ];
+            if let Some(a) = artist.map(str::trim).filter(|s| !s.is_empty()) {
+                let aid =
+                    ensure_entity(conn, &c.artists, "ADCMediaArtist", a, artist_cache, touched)?;
+                fields.push((
+                    Some("artistUUIDs".into()),
+                    Value::Array {
+                        tag: tsaf::TAG_ORDERED_SET,
+                        items: vec![Value::Str(aid)],
+                    },
+                ));
+            }
+            if let Some(al) = album.map(str::trim).filter(|s| !s.is_empty()) {
+                let alid =
+                    ensure_entity(conn, &c.albums, "ADCMediaAlbum", al, album_cache, touched)?;
+                fields.push((Some("albumUUID".into()), Value::Str(alid)));
+            }
+            fields.push((Some("originSourceID".into()), Value::Str("file".into())));
             fields.push((
-                Some("artistUUIDs".into()),
-                Value::Array {
-                    tag: 0x0b,
-                    items: vec![Value::Str(aid)],
-                },
+                Some("contentType".into()),
+                Value::Str(content_type_for(local_path).into()),
             ));
+            if let Some(ms) = duration_ms.filter(|&m| m > 0) {
+                fields.push((
+                    Some("duration".into()),
+                    Value::f32((ms as f64 / 1000.0) as f32),
+                ));
+            }
+            fields.push((Some("addedDate".into()), Value::Date(cf_now_bits())));
+            let doc = Document {
+                version: (3, 3),
+                root: Value::Object(Object {
+                    class: "ADCMediaItem".into(),
+                    fields,
+                }),
+            };
+            store(conn, &c.media_items, key, &doc)?;
+            touched.insert((c.media_items.clone(), key.to_string()));
         }
-        if let Some(al) = album.map(str::trim).filter(|s| !s.is_empty()) {
-            let alid = ensure_entity(conn, &c.albums, "ADCMediaAlbum", al, album_cache, touched)?;
-            fields.push((Some("albumUUID".into()), Value::Str(alid)));
+        Some(existing_bytes) => {
+            if tsaf::is_canonical(&existing_bytes) {
+                if let Ok(mut doc) = tsaf::decode(&existing_bytes) {
+                    let mut repaired = false;
+                    if let Some(o) = doc.root.as_object_mut() {
+                        if o.class == "ADCMediaItem" {
+                            for field in library::MEDIA_ITEM_ORDERED_SET_FIELDS {
+                                if let Some(Value::Array { tag, .. }) = o.get_mut(field) {
+                                    if *tag != tsaf::TAG_ORDERED_SET {
+                                        *tag = tsaf::TAG_ORDERED_SET;
+                                        repaired = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if repaired {
+                        store(conn, &c.media_items, key, &doc)?;
+                        touched.insert((c.media_items.clone(), key.to_string()));
+                    }
+                }
+            }
         }
-        fields.push((Some("originSourceID".into()), Value::Str("file".into())));
-        fields.push((
-            Some("contentType".into()),
-            Value::Str(content_type_for(local_path).into()),
-        ));
-        if let Some(ms) = duration_ms.filter(|&m| m > 0) {
-            fields.push((
-                Some("duration".into()),
-                Value::f32((ms as f64 / 1000.0) as f32),
-            ));
-        }
-        fields.push((Some("addedDate".into()), Value::Date(cf_now_bits())));
-        let doc = Document {
-            version: (3, 3),
-            root: Value::Object(Object {
-                class: "ADCMediaItem".into(),
-                fields,
-            }),
-        };
-        store(conn, &c.media_items, key, &doc)?;
-        touched.insert((c.media_items.clone(), key.to_string()));
     }
 
-    // 3. Create `localMediaItemLocations` (and location filename index) only
-    //    when no location record exists yet, preserving any macOS bookmark.
-    let mut has_location = false;
+    // 3. Create `localMediaItemLocations` (and location filename index) when no
+    //    location record exists yet, or add `third-party:rekordbox:track:<ID>`
+    //    to an unbookmarked local location so sandboxed djay Pro can resolve
+    //    and play it via its rekordbox source. Existing `urlBookmarkData`
+    //    records are never modified.
+    let mut existing_loc: Option<(String, Vec<u8>)> = None;
     for coll in &c.locations {
-        if load(conn, coll, key)?.is_some() {
-            has_location = true;
+        if let Some(bytes) = load(conn, coll, key)? {
+            existing_loc = Some((coll.clone(), bytes));
             break;
         }
     }
-    if !has_location {
-        if let Some(path) = local_path {
-            let loc_coll = c.local_locations_primary().to_string();
-            let file_url = twolibrary_core::paths::to_djay_file_url(path);
-            let loc_doc = Document {
-                version: (3, 3),
-                root: Value::Object(Object {
-                    class: "ADCMediaItemLocation".into(),
-                    fields: vec![
-                        (Some("uuid".into()), Value::Str(key.into())),
-                        (
-                            Some("titleIDs".into()),
-                            Value::Array {
-                                tag: 0x0b,
-                                items: vec![title_id_val],
-                            },
-                        ),
-                        (
-                            Some("sourceURIs".into()),
-                            Value::Array {
-                                tag: 0x0b,
-                                items: vec![Value::Url(file_url)],
-                            },
-                        ),
-                    ],
-                }),
-            };
-            store(conn, &loc_coll, key, &loc_doc)?;
-            touched.insert((loc_coll.clone(), key.to_string()));
-            if twolibrary_platform::sqlite::has_table(conn, crate::index::LOC_INDEX)? {
-                let idx_cols =
-                    twolibrary_platform::sqlite::table_columns(conn, crate::index::LOC_INDEX)?;
-                if idx_cols.iter().any(|x| x == "rowid") && idx_cols.iter().any(|x| x == "fileName")
-                {
-                    let loc_rowid: i64 = conn.query_row(
-                        "SELECT rowid FROM database2 WHERE collection = ?1 AND key = ?2",
-                        params![loc_coll, key],
-                        |r| r.get(0),
-                    )?;
-                    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                    conn.execute(
-                        &format!(
-                            r#"INSERT INTO "{}"(rowid, fileName) VALUES(?1, ?2) ON CONFLICT(rowid) DO UPDATE SET fileName = excluded.fileName"#,
-                            crate::index::LOC_INDEX
-                        ),
-                        params![loc_rowid, file_name],
-                    )?;
-                    index.record_location(loc_rowid);
+    match existing_loc {
+        None => {
+            let mut source_uris: Vec<Value> = Vec::new();
+            if let Some(uri) = &rb_uri {
+                source_uris.push(Value::Url(uri.clone()));
+            }
+            if let Some(path) = local_path {
+                source_uris.push(Value::Url(twolibrary_core::paths::to_djay_file_url(path)));
+            }
+            if !source_uris.is_empty() {
+                let loc_coll = c.local_locations_primary().to_string();
+                let loc_doc = Document {
+                    version: (3, 3),
+                    root: Value::Object(Object {
+                        class: "ADCMediaItemLocation".into(),
+                        fields: vec![
+                            (Some("uuid".into()), Value::Str(key.into())),
+                            (
+                                Some("titleIDs".into()),
+                                Value::Array {
+                                    tag: tsaf::TAG_SET,
+                                    items: vec![title_id_val],
+                                },
+                            ),
+                            (
+                                Some("sourceURIs".into()),
+                                Value::Array {
+                                    tag: tsaf::TAG_SET,
+                                    items: source_uris,
+                                },
+                            ),
+                        ],
+                    }),
+                };
+                store(conn, &loc_coll, key, &loc_doc)?;
+                touched.insert((loc_coll.clone(), key.to_string()));
+                if let Some(path) = local_path {
+                    if twolibrary_platform::sqlite::has_table(conn, crate::index::LOC_INDEX)? {
+                        let idx_cols = twolibrary_platform::sqlite::table_columns(
+                            conn,
+                            crate::index::LOC_INDEX,
+                        )?;
+                        if idx_cols.iter().any(|x| x == "rowid")
+                            && idx_cols.iter().any(|x| x == "fileName")
+                        {
+                            let loc_rowid: i64 = conn.query_row(
+                                "SELECT rowid FROM database2 WHERE collection = ?1 AND key = ?2",
+                                params![loc_coll, key],
+                                |r| r.get(0),
+                            )?;
+                            let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                            conn.execute(
+                                &format!(
+                                    r#"INSERT INTO "{}"(rowid, fileName) VALUES(?1, ?2) ON CONFLICT(rowid) DO UPDATE SET fileName = excluded.fileName"#,
+                                    crate::index::LOC_INDEX
+                                ),
+                                params![loc_rowid, file_name],
+                            )?;
+                            index.record_location(loc_rowid);
+                        }
+                    }
+                }
+            }
+        }
+        Some((loc_coll, bytes)) => {
+            if let Some(uri) = &rb_uri {
+                if loc_coll.to_ascii_lowercase().contains("local") && tsaf::is_canonical(&bytes) {
+                    if let Ok(mut doc) = tsaf::decode(&bytes) {
+                        let mut updated = false;
+                        if let Some(o) = doc.root.as_object_mut() {
+                            if o.class == "ADCMediaItemLocation"
+                                && o.get("urlBookmarkData").is_none()
+                            {
+                                let has_rb = o
+                                    .get("sourceURIs")
+                                    .and_then(|v| v.as_items())
+                                    .is_some_and(|items| {
+                                        items.iter().any(|v| {
+                                            v.as_str().is_some_and(|s| {
+                                                s.starts_with("third-party:rekordbox:")
+                                            })
+                                        })
+                                    });
+                                if !has_rb {
+                                    match o.get_mut("sourceURIs") {
+                                        Some(Value::Array { items, .. }) => {
+                                            items.insert(0, Value::Url(uri.clone()));
+                                            updated = true;
+                                        }
+                                        None => {
+                                            o.set(
+                                                "sourceURIs",
+                                                Value::Array {
+                                                    tag: tsaf::TAG_SET,
+                                                    items: vec![Value::Url(uri.clone())],
+                                                },
+                                            );
+                                            updated = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        if updated {
+                            store(conn, &loc_coll, key, &doc)?;
+                            touched.insert((loc_coll, key.to_string()));
+                        }
+                    }
                 }
             }
         }
@@ -987,6 +1085,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                 match &op.action {
                     Action::RegisterTrack {
                         canonical,
+                        source_native_id,
                         target_native_id,
                         title,
                         artist,
@@ -998,6 +1097,7 @@ pub fn apply_ops(setup: &DjayWriteSetup, ops: &[Op]) -> Result<DjayApplied, Writ
                         register_track(
                             conn,
                             target_native_id,
+                            source_native_id.as_deref(),
                             title,
                             artist.as_deref(),
                             album.as_deref(),
@@ -1305,13 +1405,29 @@ fn verify_after(
         }
         match &op.action {
             Action::RegisterTrack {
-                target_native_id, ..
+                source_native_id,
+                target_native_id,
+                local_path,
+                ..
             } => {
                 if !read.facts.media_items.contains(target_native_id)
                     || !snap.tracks.contains_key(target_native_id)
                 {
                     return Err(TxnError::Verify(format!(
                         "registered track {target_native_id} did not read back in mediaItems"
+                    )));
+                }
+                if read.facts.repairable_media_items.contains(target_native_id) {
+                    return Err(TxnError::Verify(format!(
+                        "registered track {target_native_id} still has an invalid NSOrderedSet TSAF tag"
+                    )));
+                }
+                if source_native_id.is_some()
+                    && local_path.is_some()
+                    && read.facts.unlinked_local_tracks.contains(target_native_id)
+                {
+                    return Err(TxnError::Verify(format!(
+                        "registered track {target_native_id} is still missing its rekordbox location URI"
                     )));
                 }
             }

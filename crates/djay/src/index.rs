@@ -36,6 +36,7 @@ pub const DERIVED_EXTENSIONS: &[&str] = &[
     "mediaItemsView",
     "mediaItemOriginalSourceView",
     "mediaItemIndex",
+    "mediaItemLocationIndex",
     "mediaItemUserDataIndex",
     "mediaItemTitleIDSearchIndex",
     "mediaItemAnalyzedDataIndex",
@@ -436,6 +437,8 @@ fn audit(
             index.missing_media_items.insert(key.clone());
         }
     }
+    index.repairable_media_items = facts.repairable_media_items.clone();
+    index.unlinked_local_tracks = facts.unlinked_local_tracks.clone();
     let mut item_rows: BTreeMap<String, i64> = BTreeMap::new();
     {
         let mut st = db.prepare("SELECT key, rowid FROM database2 WHERE collection = ?1")?;

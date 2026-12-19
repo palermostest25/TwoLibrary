@@ -169,15 +169,28 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
     source.schema_fingerprint = schema_fingerprint(conn)?;
     let mut snap = LibrarySnapshot::empty(Side::Rekordbox, source);
 
-    let mut st = conn.prepare(
-        "SELECT c.ID, c.Title, a.Name, al.Name, c.Length, c.FileSize, c.FolderPath, c.AnalysisDataPath, c.rb_local_deleted \
-         FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID",
-    )?;
+    let has_service_id = table_columns(conn, "djmdContent")?
+        .iter()
+        .any(|c| c == "ServiceID");
+    let query = if has_service_id {
+        "SELECT c.ID, c.Title, a.Name, al.Name, c.Length, c.FileSize, c.FolderPath, c.AnalysisDataPath, c.rb_local_deleted, c.ServiceID \
+         FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID"
+    } else {
+        "SELECT c.ID, c.Title, a.Name, al.Name, c.Length, c.FileSize, c.FolderPath, c.AnalysisDataPath, c.rb_local_deleted, 0 \
+         FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID"
+    };
+    let mut st = conn.prepare(query)?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let id: String = opt_s(r, 0)?.unwrap_or_default();
         let loc = opt_s(r, 6)?;
-        let local = loc.as_deref().and_then(normalize_location);
+        let service_id = opt_i(r, 9)?.unwrap_or(0);
+        let is_service_stream = service_id != 0;
+        let local = if is_service_stream {
+            None
+        } else {
+            loc.as_deref().and_then(normalize_location)
+        };
         snap.tracks.insert(
             id.clone(),
             Track {
@@ -187,7 +200,7 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
                 album: opt_s(r, 3)?,
                 duration_ms: opt_i(r, 4)?.filter(|v| *v >= 0).map(|v| v as u64 * 1000),
                 file_size: opt_i(r, 5)?.filter(|v| *v > 0).map(|v| v as u64),
-                is_streaming: loc.is_some() && local.is_none(),
+                is_streaming: is_service_stream || (loc.is_some() && local.is_none()),
                 local_path: local,
                 location_raw: loc,
                 analysis_ref: opt_s(r, 7)?.filter(|s| !s.is_empty()),

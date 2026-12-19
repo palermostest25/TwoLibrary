@@ -159,6 +159,17 @@ pub struct PlaylistIndex {
     /// entries, causing blank rows or lost items on view rebuild.
     #[serde(default)]
     pub incomplete_playlists: std::collections::BTreeSet<String>,
+    /// `mediaItems` native IDs whose `NSOrderedSet` collection fields
+    /// (`artistUUIDs`, `genreUUIDs`, `albumArtistUUIDs`) were encoded with a
+    /// wrong TSAF tag (such as v0.6.0's `NSSet` `0x0b`), which crashes djay
+    /// Pro 6's search indexer until rewritten as `0x0c`.
+    #[serde(default)]
+    pub repairable_media_items: std::collections::BTreeSet<String>,
+    /// `mediaItems` native IDs in a bookmark-using djay library whose
+    /// `localMediaItemLocations` record has a `file://` URI without either a
+    /// macOS `urlBookmarkData` or a `third-party:rekordbox:` URI.
+    #[serde(default)]
+    pub unlinked_local_tracks: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1285,6 +1285,67 @@ fn register_track_writes_media_items_entities_locations_edges_and_invalidates_ya
     assert_eq!(item_obj.str("originSourceID"), Some("file"));
     assert_eq!(item_obj.str("contentType"), Some("public.mp3"));
     assert!(item_obj.get("addedDate").is_some());
+    // Verified against djay Pro 6.0.2 ARMediaLibraryData: artistUUIDs MUST be
+    // NSOrderedSet (0x0c), never NSSet (0x0b), or setupSearchIndexExtension crashes.
+    assert!(
+        matches!(
+            item_obj.get("artistUUIDs"),
+            Some(tsaf::Value::Array {
+                tag: tsaf::TAG_ORDERED_SET,
+                items
+            }) if items.len() == 1
+        ),
+        "artistUUIDs must use NSOrderedSet tag 0x0c, got: {:?}",
+        item_obj.get("artistUUIDs")
+    );
+
+    let loc_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+            [&track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loc_doc = tsaf::decode(&loc_blob).unwrap();
+    let loc_obj = loc_doc.root.as_object().unwrap();
+    assert!(
+        matches!(
+            loc_obj.get("titleIDs"),
+            Some(tsaf::Value::Array {
+                tag: tsaf::TAG_SET,
+                ..
+            })
+        ),
+        "titleIDs must use NSSet tag 0x0b"
+    );
+    assert!(
+        matches!(
+            loc_obj.get("sourceURIs"),
+            Some(tsaf::Value::Array {
+                tag: tsaf::TAG_SET,
+                items
+            }) if items.contains(&tsaf::Value::Url("third-party:rekordbox:track:rb-99".into()))
+                && items.contains(&tsaf::Value::Url("file:///Users/dj/Music/Amen%20Break.mp3".into()))
+        ),
+        "sourceURIs must use NSSet tag 0x0b with both third-party:rekordbox and file:// URIs, got: {:?}",
+        loc_obj.get("sourceURIs")
+    );
+
+    let ud_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection='mediaItemUserData' AND key=?1",
+            [&track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let ud_doc = tsaf::decode(&ud_blob).unwrap();
+    assert!(matches!(
+        ud_doc.root.as_object().unwrap().get("cuePoints"),
+        Some(tsaf::Value::Array {
+            tag: tsaf::TAG_ARRAY,
+            ..
+        })
+    ));
 
     let artists_n: i64 = conn
         .query_row(
@@ -1502,5 +1563,194 @@ fn repair_listed_incomplete_playlist_materializes_media_item_and_preserves_bookm
         )
         .len(),
         1
+    );
+}
+
+#[test]
+fn repairs_v060_artist_uuids_tag_and_adds_rekordbox_uri_without_touching_bookmarks() {
+    use twolibrary_djay::library::MEDIA_ITEMS;
+    use twolibrary_djay::tsaf::{self, Value};
+
+    let (d, db) = indexed_library();
+    let bookmark_bytes = b"book-native-track-bookmark".to_vec();
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    let track_key = "fedcba9876543210fedcba9876543210".to_string();
+
+    // First register a track normally, then corrupt it to match v0.6.0's output:
+    // artistUUIDs tagged 0x0b (NSSet) and sourceURIs containing only file://.
+    apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[op(
+            Action::RegisterTrack {
+                canonical: uuid::Uuid::from_u128(501),
+                source_native_id: Some("777".into()),
+                target_native_id: track_key.clone(),
+                materialize_only: false,
+                title: "Breakbeat Track".into(),
+                artist: Some("Break Artist".into()),
+                album: Some("Break LP".into()),
+                duration_ms: Some(180_000),
+                local_path: Some("/Volumes/External/Music/break.mp3".into()),
+            },
+            vec![Capability::RegisterTrack],
+        )],
+    )
+    .unwrap();
+
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        // Give native track a1 a macOS bookmark so the library represents a real macOS djay DB.
+        let a1_loc: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key='a1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut a1_doc = tsaf::decode(&a1_loc).unwrap();
+        a1_doc
+            .root
+            .as_object_mut()
+            .unwrap()
+            .set("urlBookmarkData", Value::Data(bookmark_bytes.clone()));
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='localMediaItemLocations' AND key='a1'",
+            [tsaf::encode(&a1_doc).unwrap()],
+        )
+        .unwrap();
+
+        // Corrupt track_key to v0.6.0's broken shape.
+        let mi_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection=?1 AND key=?2",
+                rusqlite::params![MEDIA_ITEMS, &track_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut mi_doc = tsaf::decode(&mi_blob).unwrap();
+        if let Some(Value::Array { tag, .. }) =
+            mi_doc.root.as_object_mut().unwrap().get_mut("artistUUIDs")
+        {
+            *tag = tsaf::TAG_SET; // 0x0b crash bug
+        }
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection=?2 AND key=?3",
+            rusqlite::params![tsaf::encode(&mi_doc).unwrap(), MEDIA_ITEMS, &track_key],
+        )
+        .unwrap();
+
+        let loc_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+                [&track_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut loc_doc = tsaf::decode(&loc_blob).unwrap();
+        loc_doc.root.as_object_mut().unwrap().set(
+            "sourceURIs",
+            Value::Array {
+                tag: tsaf::TAG_SET,
+                items: vec![Value::Url(
+                    "file:///Volumes/External/Music/break.mp3".into(),
+                )],
+            },
+        );
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='localMediaItemLocations' AND key=?2",
+            rusqlite::params![tsaf::encode(&loc_doc).unwrap(), &track_key],
+        )
+        .unwrap();
+    }
+
+    let before = read_path(&db, Default::default()).unwrap();
+    let idx = before.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.repairable_media_items.contains(&track_key));
+    assert!(idx.unlinked_local_tracks.contains(&track_key));
+    assert!(!idx.unlinked_local_tracks.contains("a1"));
+
+    apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[op(
+            Action::RegisterTrack {
+                canonical: uuid::Uuid::from_u128(501),
+                source_native_id: Some("777".into()),
+                target_native_id: track_key.clone(),
+                materialize_only: true,
+                title: "Breakbeat Track".into(),
+                artist: Some("Break Artist".into()),
+                album: Some("Break LP".into()),
+                duration_ms: Some(180_000),
+                local_path: Some("/Volumes/External/Music/break.mp3".into()),
+            },
+            vec![Capability::RegisterTrack],
+        )],
+    )
+    .unwrap();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx_after = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(
+        idx_after.repairable_media_items.is_empty(),
+        "{idx_after:#?}"
+    );
+    assert!(
+        !idx_after.unlinked_local_tracks.contains(&track_key),
+        "{idx_after:#?}"
+    );
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mi_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection=?1 AND key=?2",
+            rusqlite::params![MEDIA_ITEMS, &track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mi_doc = tsaf::decode(&mi_blob).unwrap();
+    assert!(matches!(
+        mi_doc.root.as_object().unwrap().get("artistUUIDs"),
+        Some(Value::Array {
+            tag: tsaf::TAG_ORDERED_SET,
+            ..
+        })
+    ));
+
+    let loc_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+            [&track_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let loc_doc = tsaf::decode(&loc_blob).unwrap();
+    let uris = loc_doc
+        .root
+        .as_object()
+        .unwrap()
+        .get("sourceURIs")
+        .unwrap()
+        .as_items()
+        .unwrap();
+    assert!(uris.contains(&Value::Url("third-party:rekordbox:track:777".into())));
+    assert!(uris.contains(&Value::Url(
+        "file:///Volumes/External/Music/break.mp3".into()
+    )));
+
+    let a1_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key='a1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let a1_doc = tsaf::decode(&a1_blob).unwrap();
+    assert_eq!(
+        a1_doc.root.as_object().unwrap().get("urlBookmarkData"),
+        Some(&Value::Data(bookmark_bytes))
     );
 }

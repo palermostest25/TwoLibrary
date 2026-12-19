@@ -360,3 +360,28 @@ fn track_no_gaps_are_writable_but_duplicates_are_read_only() {
         .collect();
     assert_eq!(tracks, ["13", "11"]);
 }
+
+#[test]
+fn nonzero_service_id_tracks_are_streaming_even_with_slash_folder_path() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("master.db");
+    make(&p, None);
+    {
+        let c = Connection::open(&p).unwrap();
+        // Beatport LINK streaming tracks in rekordbox 7 store API paths like
+        // `/v4/catalog/tracks/29191183` in FolderPath with ServiceID != 0.
+        c.execute(
+            "INSERT INTO djmdContent(ID, FolderPath, Title, ArtistID, Length, FileSize, ServiceID, UUID, created_at, updated_at) VALUES ('99', '/v4/catalog/tracks/29191183', 'Streamed Track', '1', 210, 0, 2, 'uuid-99', ?1, ?1)",
+            [T],
+        )
+        .unwrap();
+    }
+    let snap = read_library(&p, None).unwrap();
+    let t = &snap.tracks["99"];
+    assert!(t.is_streaming, "ServiceID != 0 must be marked streaming");
+    assert!(
+        t.local_path.is_none(),
+        "streaming track must not expose a fake local_path: {:?}",
+        t.local_path
+    );
+}

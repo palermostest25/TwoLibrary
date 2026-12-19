@@ -602,3 +602,171 @@ fn v050_blank_partial_breakbeat_heals_and_imports_missing_tracks_in_one_sync() {
     assert_eq!(sc_done.djay.incomplete_playlists, 0);
     assert_eq!(sc_done.djay.missing_media_items, 0);
 }
+
+#[test]
+fn v060_bad_artist_tag_and_unlinked_location_heal_in_one_sync() {
+    use twolibrary_djay::tsaf::{self, Value};
+
+    let d = tempfile::tempdir().unwrap();
+    let mut sess = session(d.path());
+    let opts = sess.config.sync_options();
+    let (plan1, _) = appsync::plan(&mut sess, opts).unwrap();
+    let rep1 = appsync::apply(&mut sess, &plan1.plan_id).unwrap();
+    assert!(rep1.failed.is_empty(), "{:?}", rep1.failed);
+
+    // Find the rekordbox-only track that was imported into djay Pro.
+    let imported_key = plan1
+        .ops
+        .iter()
+        .find_map(|o| match &o.action {
+            Action::RegisterTrack {
+                target_native_id,
+                materialize_only: false,
+                ..
+            } => Some(target_native_id.clone()),
+            _ => None,
+        })
+        .expect("expected newly imported track in first sync");
+
+    let dj_path = sess.config.djay_db.clone().unwrap();
+    let native_bookmark = b"book-existing-native-djay-track".to_vec();
+    let native_key: String = {
+        let conn = rusqlite::Connection::open(&dj_path).unwrap();
+        // Give one pre-existing djay track a macOS bookmark (like real djay Pro on macOS).
+        let (nkey, nloc): (String, Vec<u8>) = conn
+            .query_row(
+                "SELECT key, data FROM database2 WHERE collection='localMediaItemLocations' AND key != ?1 LIMIT 1",
+                [&imported_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let mut ndoc = tsaf::decode(&nloc).unwrap();
+        ndoc.root
+            .as_object_mut()
+            .unwrap()
+            .set("urlBookmarkData", Value::Data(native_bookmark.clone()));
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='localMediaItemLocations' AND key=?2",
+            rusqlite::params![tsaf::encode(&ndoc).unwrap(), &nkey],
+        )
+        .unwrap();
+
+        // Corrupt the imported track back to v0.6.0's shape (0x0b artistUUIDs + file://-only).
+        let mi_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='mediaItems' AND key=?1",
+                [&imported_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut mi_doc = tsaf::decode(&mi_blob).unwrap();
+        if let Some(Value::Array { tag, .. }) =
+            mi_doc.root.as_object_mut().unwrap().get_mut("artistUUIDs")
+        {
+            *tag = tsaf::TAG_SET;
+        }
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='mediaItems' AND key=?2",
+            rusqlite::params![tsaf::encode(&mi_doc).unwrap(), &imported_key],
+        )
+        .unwrap();
+
+        let loc_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+                [&imported_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut loc_doc = tsaf::decode(&loc_blob).unwrap();
+        if let Some(Value::Array { items, .. }) =
+            loc_doc.root.as_object_mut().unwrap().get_mut("sourceURIs")
+        {
+            items.retain(|v| {
+                v.as_str()
+                    .is_none_or(|s| !s.starts_with("third-party:rekordbox:"))
+            });
+        }
+        conn.execute(
+            "UPDATE database2 SET data=?1 WHERE collection='localMediaItemLocations' AND key=?2",
+            rusqlite::params![tsaf::encode(&loc_doc).unwrap(), &imported_key],
+        )
+        .unwrap();
+        nkey
+    };
+
+    // One plan + apply heals both artistUUIDs (0x0b -> 0x0c) and third-party:rekordbox: URI.
+    let opts = sess.config.sync_options();
+    let (plan_heal, _) = appsync::plan(&mut sess, opts).unwrap();
+    assert!(
+        plan_heal.ops.iter().any(|o| matches!(
+            &o.action,
+            Action::RegisterTrack {
+                target_native_id,
+                source_native_id: Some(_),
+                materialize_only: true,
+                ..
+            } if target_native_id == &imported_key
+        )),
+        "expected repair op for {imported_key}: {plan_heal:#?}"
+    );
+    let rep_heal = appsync::apply(&mut sess, &plan_heal.plan_id).unwrap();
+    assert!(rep_heal.failed.is_empty(), "{:?}", rep_heal.failed);
+
+    {
+        let conn = rusqlite::Connection::open(&dj_path).unwrap();
+        let mi_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='mediaItems' AND key=?1",
+                [&imported_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mi_doc = tsaf::decode(&mi_blob).unwrap();
+        assert!(matches!(
+            mi_doc.root.as_object().unwrap().get("artistUUIDs"),
+            Some(Value::Array {
+                tag: tsaf::TAG_ORDERED_SET,
+                ..
+            })
+        ));
+        let loc_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+                [&imported_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let loc_doc = tsaf::decode(&loc_blob).unwrap();
+        let uris = loc_doc
+            .root
+            .as_object()
+            .unwrap()
+            .get("sourceURIs")
+            .unwrap()
+            .as_items()
+            .unwrap();
+        assert!(uris.iter().any(|v| v
+            .as_str()
+            .is_some_and(|s| s.starts_with("third-party:rekordbox:track:"))));
+
+        let n_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT data FROM database2 WHERE collection='localMediaItemLocations' AND key=?1",
+                [&native_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let n_doc = tsaf::decode(&n_blob).unwrap();
+        assert_eq!(
+            n_doc.root.as_object().unwrap().get("urlBookmarkData"),
+            Some(&Value::Data(native_bookmark))
+        );
+    }
+
+    // Follow-up plan is a clean 0-op no-op.
+    let opts = sess.config.sync_options();
+    let (plan_done, _) = appsync::plan(&mut sess, opts).unwrap();
+    assert!(plan_done.ops.is_empty(), "{plan_done:#?}");
+    assert!(plan_done.conflicts.is_empty(), "{plan_done:#?}");
+}

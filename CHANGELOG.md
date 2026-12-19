@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.1
+
+- **Fix djay Pro 6 startup crash after syncing imported tracks.** `ADCMediaItem.artistUUIDs`
+  is an `NSOrderedSet` (TSAF tag `0x0c`) in djay Pro 6, not an `NSSet` (`0x0b`). Writing
+  `0x0b` caused `-[ADCDatabaseManager setupSearchIndexExtension]` to throw
+  `NSInvalidArgumentException` (`-[__NSSingleObjectSetI array]`) on launch. TwoLibrary
+  now encodes `artistUUIDs` as `0x0c` (`NSOrderedSet`) and automatically repairs any
+  `mediaItems` rows written by 0.6.0 on the next Sync.
+- **Playable tracks in sandboxed djay Pro 6 via rekordbox source URIs.** Newly imported
+  local rekordbox tracks now store both `third-party:rekordbox:track:<ID>` and `file:///`
+  in `localMediaItemLocations.sourceURIs` (while preserving existing macOS
+  `urlBookmarkData` bookmarks untouched). Sandboxed djay Pro 6 can immediately resolve
+  and play tracks via its rekordbox integration (auto-caching its own security-scoped
+  bookmark) as well as via Files or Relink. Existing unbookmarked locations written by
+  0.6.0 are upgraded automatically on the next Sync.
+- **Ignore rekordbox streaming tracks with `ServiceID != 0`.** Beatport/TIDAL streaming
+  tracks whose `FolderPath` starts with `/` (e.g. `/v4/catalog/tracks/...`) are now
+  properly classified as streaming instead of local files.
+- **Verify against real djay Pro 6.0.2 on macOS.** Confirmed clean launch, zero crashes,
+  native rebuild of all YapDatabase views/FTS search indexes, complete playlist track
+  counts and metadata, and 0-op idempotency after sync.
+
 ## 0.6.0
 
 - **Import local rekordbox tracks into djay Pro (no more partial playlists).**
