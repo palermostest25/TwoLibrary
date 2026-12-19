@@ -123,11 +123,11 @@ extension PageHeader where Trailing == EmptyView {
 
 /// A big number with a caption.
 struct CountStat: View {
-    let value: Int
+    let value: Int?
     let label: String
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(value.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
+            Text(value.map { $0.formatted() } ?? "—").font(.title2.weight(.semibold)).monospacedDigit()
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
     }

@@ -261,3 +261,81 @@ pub fn small_library(path: &Path, music_dir: &str) -> rusqlite::Result<SynthLibr
     )?;
     Ok(l)
 }
+
+/// Seed a browser, independently of the writer, with one native playlist.
+/// Uses the documented YapDatabase page, map and edge table layouts.
+pub fn seed_browser(
+    l: &mut SynthLibrary,
+    id: &str,
+    name: &str,
+    entries: &[(&str, &str)],
+) -> rusqlite::Result<()> {
+    let c = &l.conn;
+    for view in ["view_mediaItemPlaylistsView", "view_mediaItemPlaylistView"] {
+        c.execute_batch(&format!(
+            r#"CREATE TABLE {view}_map(rowid INTEGER PRIMARY KEY, pageKey CHAR NOT NULL);
+CREATE TABLE {view}_page(pageKey CHAR PRIMARY KEY, "group" CHAR NOT NULL, prevPageKey CHAR, count INTEGER, data BLOB);"#
+        ))?;
+    }
+    c.execute_batch(
+        "CREATE TABLE relationship_relationship(rowid INTEGER PRIMARY KEY, name CHAR NOT NULL, src INTEGER NOT NULL, dst BLOB NOT NULL, rules INTEGER, manual INTEGER);
+CREATE TABLE secondaryIndex_mediaItemPlaylistIndex(rowid INTEGER PRIMARY KEY, name TEXT);",
+    )?;
+    let root = crate::index::ROOT;
+    l.put(
+        PLAYLISTS,
+        root,
+        obj(
+            "ADCMediaItemPlaylist",
+            vec![
+                ("uuid", Value::Str(root.into())),
+                ("name", Value::Str("Playlists".into())),
+                ("type", Value::int(0)),
+            ],
+        ),
+    )?;
+    let parent = l.conn.last_insert_rowid();
+    l.add_playlist(id, name, root, 1, entries)?;
+    let db = &l.conn;
+    let pl = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO secondaryIndex_mediaItemPlaylistIndex VALUES(?, ?)",
+        params![pl, name],
+    )?;
+    db.execute(
+        "INSERT INTO view_mediaItemPlaylistsView_map VALUES(?, 'one')",
+        [pl],
+    )?;
+    db.execute(
+        r#"INSERT INTO view_mediaItemPlaylistsView_page VALUES('one', ?, NULL, 1, ?)"#,
+        params![root, pl.to_le_bytes()],
+    )?;
+    db.execute(
+        "INSERT INTO relationship_relationship(name, src, dst, rules, manual) VALUES('mediaItemPlaylistParent', ?1, ?2, 4, 0), ('mediaItemPlaylistChild', ?2, ?1, 2, 0)",
+        params![pl, parent],
+    )?;
+    let mut data = Vec::new();
+    for (key, _) in entries {
+        let item: i64 = db.query_row(
+            "SELECT rowid FROM database2 WHERE collection = ? AND key = ?",
+            params![PLAYLIST_ITEMS, key],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "INSERT INTO view_mediaItemPlaylistView_map VALUES(?, 'contents')",
+            [item],
+        )?;
+        db.execute(
+            "INSERT INTO relationship_relationship(name, src, dst, rules, manual) VALUES('mediaItemPlaylistItem', ?1, ?2, 2, 0), ('mediaItemPlaylistItemPlaylist', ?2, ?1, 4, 0)",
+            params![pl, item],
+        )?;
+        data.extend(item.to_le_bytes());
+    }
+    if !entries.is_empty() {
+        db.execute(
+            r#"INSERT INTO view_mediaItemPlaylistView_page VALUES('contents', ?, NULL, ?, ?)"#,
+            params![id, entries.len() as i64, data],
+        )?;
+    }
+    Ok(())
+}

@@ -36,10 +36,9 @@ struct LibrariesView: View {
                     Text("\(lib.app) \(lib.app_version ?? "")").bold()
                     Text(lib.db_path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text("\(lib.tracks.count) tracks · \(lib.tracks.filter(\.matched).count) in both apps · \(lib.playlists.count) playlists")
+                    Text("\(lib.tracks.count.formatted()) tracks · \(lib.tracks.filter(\.matched).count.formatted()) in both apps · \(lib.playlists.count.formatted()) playlists")
                         .foregroundStyle(.secondary)
                 }
-                Text(lib.write_status).font(.caption).foregroundStyle(.secondary)
                 if showPlaylists { playlists(lib) } else { tracks(lib) }
             } else if let e = model.libraryErrors[side] {
                 VStack(alignment: .leading, spacing: 8) {
@@ -185,8 +184,13 @@ struct SettingsView: View {
                             if !rbKey.isEmpty { Keychain.set("rekordbox", rbKey) }
                             if !olKey.isEmpty { Keychain.set("onelibrary", olKey) }
                             rbKey = ""; olKey = ""
+                            model.restartAgent()
                         }
-                        Button("Use built-in passphrases") { Keychain.remove("rekordbox"); Keychain.remove("onelibrary") }
+                        Button("Use built-in passphrases") {
+                            Keychain.remove("rekordbox")
+                            Keychain.remove("onelibrary")
+                            model.restartAgent()
+                        }
                     }
                 }
             }
@@ -222,13 +226,29 @@ struct MenuBarContent: View {
         Text("\(model.status.label) — \(model.status.message)")
         Divider()
         Button("Open TwoLibrary") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        Button("Convert USB stick…") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Sync rekordbox ⇄ djay…") {
+            model.pane = .sync
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if model.conflictCount > 0 {
+            Button("Decide \(model.conflictCount) conflicts…") {
+                model.pane = .conflicts
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        Button("Convert USB stick…") {
+            model.pane = .usb
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
         Divider()
         Button("Open rekordbox") { model.switchTo("rekordbox") }
         Button("Open djay Pro") { model.switchTo("djay") }
         Divider()
         Toggle("Sync automatically", isOn: Binding(get: { model.config?.auto_sync ?? false }, set: { v in Task { await model.setConfig(["auto_sync": v]) } }))
-        Toggle("Performance Lock", isOn: Binding(get: { model.config?.performance_lock ?? false }, set: { v in Task { await model.setConfig(["performance_lock": v]) } }))
+        Toggle("Performance Lock", isOn: Binding(get: { model.config?.performance_lock ?? false }, set: { v in Task { await model.setPerformanceLock(v) } }))
         Divider()
         Button("Check for Updates…") { updater.checkForUpdates() }.disabled(!updater.canCheck)
         Button("Quit TwoLibrary") { model.stopAgent(); NSApp.terminate(nil) }.keyboardShortcut("q")

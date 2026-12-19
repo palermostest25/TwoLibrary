@@ -284,8 +284,8 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<LibrarySnapshot
         e.sort_by_key(|x| x.0);
         let mut reason = reason;
         let nos: Vec<i64> = e.iter().map(|x| x.0).collect();
-        if nos.iter().enumerate().any(|(i, n)| *n != i as i64 + 1) {
-            reason.get_or_insert_with(|| "entry numbering has gaps or repeats".into());
+        if nos.windows(2).any(|w| w[0] == w[1]) {
+            reason.get_or_insert_with(|| "duplicate track positions in playlist".into());
         }
         snap.playlists.insert(
             id.clone(),

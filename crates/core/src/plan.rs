@@ -20,6 +20,7 @@ pub enum Direction {
     Both,
     RekordboxToDjay,
     DjayToRekordbox,
+    Off,
 }
 
 impl Direction {
@@ -29,6 +30,16 @@ impl Direction {
             Direction::Both => true,
             Direction::RekordboxToDjay => from == Side::Rekordbox,
             Direction::DjayToRekordbox => from == Side::Djay,
+            Direction::Off => false,
+        }
+    }
+
+    /// For one-way sync, the authoritative source side.
+    pub fn source_side(self) -> Option<Side> {
+        match self {
+            Direction::RekordboxToDjay => Some(Side::Rekordbox),
+            Direction::DjayToRekordbox => Some(Side::Djay),
+            Direction::Both | Direction::Off => None,
         }
     }
 }
@@ -87,6 +98,13 @@ pub enum Action {
         name: String,
         kind: PlaylistKind,
         entries: Vec<String>,
+    },
+    /// Reconnect an existing, previously synced static playlist to djay's browser.
+    RepairPlaylist {
+        playlist_native_id: String,
+        canonical: Uuid,
+        expected_name: String,
+        expected_entries: Vec<String>,
     },
     DeletePlaylist {
         playlist_native_id: String,
@@ -148,6 +166,14 @@ impl Action {
                     entries.len()
                 )
             }
+            Action::RepairPlaylist {
+                expected_name,
+                expected_entries,
+                ..
+            } => format!(
+                "Reconnect {expected_name:?} in djay Pro · {} tracks",
+                expected_entries.len()
+            ),
             Action::DeletePlaylist { expected_name, .. } => {
                 format!("delete playlist {expected_name:?}")
             }
@@ -164,6 +190,19 @@ pub struct Op {
     /// Ops that must be applied first (e.g. create parent folder).
     pub depends_on: Vec<String>,
     pub reason: String,
+    /// Human-readable description using track/playlist titles when available.
+    #[serde(default)]
+    pub label: String,
+}
+
+impl Op {
+    pub fn display_summary(&self) -> String {
+        if !self.label.is_empty() {
+            self.label.clone()
+        } else {
+            self.action.summary()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

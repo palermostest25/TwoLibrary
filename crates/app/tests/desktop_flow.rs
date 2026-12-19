@@ -79,11 +79,10 @@ fn world() -> World {
         vec![twolibrary_djay::synth::cue_point(1.0, -1.0, 0, None)],
     )
     .unwrap();
-    l.add_playlist(
+    twolibrary_djay::synth::seed_browser(
+        &mut l,
         "P-1",
         "Friday",
-        twolibrary_djay::synth::ROOT,
-        1,
         &[("I-1", "a1"), ("I-2", "b2"), ("I-3", "a1")],
     )
     .unwrap();
@@ -247,6 +246,7 @@ fn validated_capabilities_sync_both_directions() {
             },
             depends_on: vec![],
             reason: "user edit simulation".into(),
+            label: String::new(),
         }],
     )
     .unwrap();
@@ -291,16 +291,39 @@ fn stale_plan_and_performance_lock() {
     {
         let c = rusqlite::Connection::open(&w.rb_db).unwrap();
         c.pragma_update(None, "key", "rb-test-key").unwrap();
+        // Unrelated metadata change (same ops/conflicts): re-plans and applies seamlessly.
+        c.execute(
+            "UPDATE djmdContent SET Title = 'Tone 1 (Remaster)' WHERE ID = '11'",
+            [],
+        )
+        .unwrap();
+    }
+    let r = apply(&mut w.sess, &p.plan_id).expect("unrelated change re-plans seamlessly");
+    assert_ne!(r.plan_id, p.plan_id, "the fresh plan was applied");
+    // A change that actually alters what would be written (new op/conflict) is refused
+    // so unreviewed changes are never applied silently.
+    w.sess.config.experimental_writes = true;
+    let (p2, _) = {
+        let o = w.sess.config.sync_options();
+        plan(&mut w.sess, o)
+    }
+    .unwrap();
+    {
+        let c = rusqlite::Connection::open(&w.rb_db).unwrap();
+        c.pragma_update(None, "key", "rb-test-key").unwrap();
         c.execute(
             "UPDATE djmdPlaylist SET Name = 'Renamed' WHERE ID = '900'",
             [],
         )
         .unwrap();
     }
-    // A library changed after the plan: TwoLibrary compares again and
-    // applies the fresh plan instead of the stale one.
-    let r = apply(&mut w.sess, &p.plan_id).expect("stale plan is re-planned");
-    assert_ne!(r.plan_id, p.plan_id, "the fresh plan was applied");
+    assert!(
+        matches!(
+            apply(&mut w.sess, &p2.plan_id),
+            Err(twolibrary_app::AppError::Blocked(_))
+        ),
+        "plan with changed ops must be reviewed again"
+    );
     w.sess.config.performance_lock = true;
     let (p, _) = {
         let o = w.sess.config.sync_options();
@@ -363,6 +386,7 @@ fn conflict_resolution_keeps_the_chosen_side() {
             },
             depends_on: vec![],
             reason: "edit".into(),
+            label: String::new(),
         }],
     )
     .unwrap();

@@ -142,6 +142,15 @@ impl Playlist {
     }
 }
 
+/// The native playlist browser can have a different membership from the
+/// underlying record store. Keep the records for recovery, never as deletions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistIndex {
+    pub problem: Option<String>,
+    pub unlisted: std::collections::BTreeSet<String>,
+    pub inconsistent: std::collections::BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibrarySnapshot {
     pub side: Side,
@@ -154,6 +163,8 @@ pub struct LibrarySnapshot {
     /// the track (distinct from an empty list when cue support is unknown).
     pub cues: BTreeMap<String, Vec<Cue>>,
     pub playlists: BTreeMap<String, Playlist>,
+    #[serde(default)]
+    pub playlist_index: Option<PlaylistIndex>,
     /// Human-readable notes about anything skipped while reading.
     pub warnings: Vec<String>,
 }
@@ -168,6 +179,7 @@ impl LibrarySnapshot {
             tracks: BTreeMap::new(),
             cues: BTreeMap::new(),
             playlists: BTreeMap::new(),
+            playlist_index: None,
             warnings: Vec::new(),
         }
     }
@@ -175,6 +187,12 @@ impl LibrarySnapshot {
     /// Recompute [`LibrarySnapshot::revision_digest`] from content.
     pub fn seal(&mut self) {
         self.revision_digest = crate::digest::snapshot_digest(self);
+    }
+
+    pub fn listed(&self, id: &str) -> bool {
+        self.playlist_index
+            .as_ref()
+            .is_none_or(|i| i.problem.is_none() && !i.unlisted.contains(id))
     }
 
     pub fn live_tracks(&self) -> impl Iterator<Item = &Track> {

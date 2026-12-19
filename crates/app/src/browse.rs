@@ -137,6 +137,7 @@ pub fn browse(sess: &Session, side: Side) -> Result<LibraryView> {
     let mut playlists: Vec<PlaylistView> = snap
         .playlists
         .values()
+        .filter(|p| snap.listed(&p.native_id))
         .map(|p| {
             let path = snap.playlist_path(&p.native_id);
             PlaylistView {

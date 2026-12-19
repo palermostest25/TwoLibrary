@@ -203,6 +203,11 @@ fn djay_playlist_layout(conn: &Connection, out: &mut String) -> rusqlite::Result
         TopLevel::Unknown(why) => format!("unknown — {why}"),
     };
     let _ = writeln!(out, "  top level: {top}");
+    let _ = write!(
+        out,
+        "{}",
+        twolibrary_djay::index::diagnostics_summary(conn, &cols)
+    );
     Ok(())
 }
 
@@ -332,6 +337,11 @@ pub fn report(sess: &mut Session) -> String {
                     out,
                     "{name}: {} tracks, {} cues, {} playlists, {:?}",
                     x.tracks, x.cues, x.playlists, x.availability
+                );
+                let _ = writeln!(
+                    out,
+                    "  playlist records: {}, unlisted: {}, inconsistent: {}, index issue: {:?}",
+                    x.playlist_records, x.unlisted, x.inconsistent, x.index_problem
                 );
                 for w in x.warnings.iter().take(10) {
                     let _ = writeln!(out, "  warning: {w}");

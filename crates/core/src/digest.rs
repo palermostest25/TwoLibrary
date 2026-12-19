@@ -20,12 +20,16 @@ pub fn snapshot_digest(s: &LibrarySnapshot) -> String {
     #[derive(Serialize)]
     struct View<'a> {
         side: crate::model::Side,
+        index: &'a Option<crate::model::PlaylistIndex>,
+        instance: &'a str,
         tracks: &'a std::collections::BTreeMap<String, crate::model::Track>,
         cues: &'a std::collections::BTreeMap<String, Vec<crate::cue::Cue>>,
         playlists: &'a std::collections::BTreeMap<String, crate::model::Playlist>,
     }
     json_digest(&View {
         side: s.side,
+        index: &s.playlist_index,
+        instance: &s.source.instance_id,
         tracks: &s.tracks,
         cues: &s.cues,
         playlists: &s.playlists,

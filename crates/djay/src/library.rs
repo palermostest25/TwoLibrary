@@ -40,6 +40,15 @@ pub const PLAYLIST_FIELDS: [&str; 5] = ["uuid", "name", "parentUUID", "type", "i
 pub const ITEM_FIELDS: [&str; 3] = ["uuid", "playlistUUID", "mediaItemUUID"];
 pub const CUE_FIELDS: [&str; 5] = ["time", "endTime", "comment", "number", "colorIndex"];
 
+pub(crate) fn is_smart_field(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("smart")
+        || l.contains("predicate")
+        || l.contains("filter")
+        || l.contains("criteria")
+        || l.contains("query")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DjayError {
     #[error("not a djay library: {0}")]
@@ -466,9 +475,19 @@ fn gather(v: &Value, g: &mut Gathered, depth: usize) {
     }
 }
 
-pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayError> {
+pub fn read(conn: &Connection, source: SourceInfo) -> Result<DjayRead, DjayError> {
+    let tx = conn.unchecked_transaction()?;
+    let result = read_current(conn, source)?;
+    tx.finish()?;
+    Ok(result)
+}
+
+/// Called inside the reader's snapshot or the writer's transaction.
+pub(crate) fn read_current(
+    conn: &Connection,
+    mut source: SourceInfo,
+) -> Result<DjayRead, DjayError> {
     validate_schema(conn)?;
-    let tx = conn.unchecked_transaction()?; // one consistent committed state
     source.schema_fingerprint = schema_fingerprint(conn)?;
     let mut snap = LibrarySnapshot::empty(Side::Djay, source);
     let mut facts = RecordFacts::default();
@@ -624,17 +643,9 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         };
         if let Some(o) = d.root.as_object() {
             if let (Some(p), Some(t)) = (o.str("playlistUUID"), o.str("mediaItemUUID")) {
-                let known = o
-                    .fields
-                    .iter()
-                    .all(|(k, _)| k.as_deref().is_some_and(|k| ITEM_FIELDS.contains(&k)));
                 items.insert(
                     key.clone(),
-                    (
-                        p.to_string(),
-                        t.to_string(),
-                        known && tsaf::is_canonical(&b),
-                    ),
+                    (p.to_string(), t.to_string(), tsaf::is_canonical(&b)),
                 );
             }
         }
@@ -682,28 +693,31 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
         }
         let ty = o.get("type").and_then(|v| v.as_int());
         let mut reason = None;
-        let unknown: Vec<String> = o
+        let has_smart_fields = o
             .fields
             .iter()
-            .filter_map(|(k, _)| k.clone())
-            .filter(|k| !PLAYLIST_FIELDS.contains(&k.as_str()))
-            .collect();
-        if !unknown.is_empty() {
-            reason = Some(format!("unknown fields {}", unknown.join(", ")));
-        }
+            .filter_map(|(k, _)| k.as_deref())
+            .any(is_smart_field);
         if !canonical {
             reason = Some("record does not re-encode byte-exactly".into());
         }
         let has_children = parents.contains(key);
-        let kind = match ty {
-            Some(1) => PlaylistKind::Static,
-            _ if has_children => {
-                reason.get_or_insert_with(|| "folder representation not validated".into());
-                PlaylistKind::Folder
-            }
-            other => {
-                reason.get_or_insert_with(|| format!("playlist type {other:?} is not understood"));
-                PlaylistKind::Other
+        let kind = if has_smart_fields {
+            reason.get_or_insert_with(|| "smart playlist (read-only)".into());
+            PlaylistKind::Smart
+        } else {
+            match ty {
+                Some(1) => PlaylistKind::Static,
+                _ if has_children => {
+                    reason.get_or_insert_with(|| "folder representation not validated".into());
+                    PlaylistKind::Folder
+                }
+                other => {
+                    reason.get_or_insert_with(|| {
+                        format!("playlist type {other:?} is not understood")
+                    });
+                    PlaylistKind::Other
+                }
             }
         };
         let mut entries = Vec::new();
@@ -714,7 +728,7 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
                     Some((p, t, ok)) if p == key => {
                         if !ok {
                             reason.get_or_insert_with(|| {
-                                "an entry record has an unknown shape".into()
+                                "an entry record does not re-encode byte-exactly".into()
                             });
                         }
                         entries.push(PlaylistEntry {
@@ -727,6 +741,44 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
                             "an entry refers to a missing item record".into()
                         });
                     }
+                }
+            }
+        } else {
+            // Fallback if a playlist record omits itemUUIDs: check view_mediaItemPlaylistView
+            // order first, then any playlistItem rows linked by playlistUUID.
+            let view_keys = crate::index::view_item_keys(conn, key);
+            if !view_keys.is_empty() {
+                for u in view_keys {
+                    if let Some((p, t, ok)) = items.get(&u) {
+                        if p == key {
+                            if !ok {
+                                reason.get_or_insert_with(|| {
+                                    "an entry record does not re-encode byte-exactly".into()
+                                });
+                            }
+                            entries.push(PlaylistEntry {
+                                occurrence_id: u,
+                                track_native_id: t.clone(),
+                            });
+                        }
+                    }
+                }
+            } else {
+                let mut linked: Vec<(&String, &String, bool)> = items
+                    .iter()
+                    .filter_map(|(u, (p, t, ok))| (p == key).then_some((u, t, *ok)))
+                    .collect();
+                linked.sort_by(|a, b| a.0.cmp(b.0));
+                for (u, t, ok) in linked {
+                    if !ok {
+                        reason.get_or_insert_with(|| {
+                            "an entry record does not re-encode byte-exactly".into()
+                        });
+                    }
+                    entries.push(PlaylistEntry {
+                        occurrence_id: u.clone(),
+                        track_native_id: t.clone(),
+                    });
                 }
             }
         }
@@ -765,7 +817,7 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
     }
     if !facts.extensions.is_empty() {
         snap.warnings.push(format!(
-            "YapDatabase extensions present ({}); TwoLibrary does not update extension tables",
+            "YapDatabase extensions present ({}); only supported playlist indexes are maintained",
             facts.extensions.join(", ")
         ));
     }
@@ -777,9 +829,20 @@ pub fn read(conn: &Connection, mut source: SourceInfo) -> Result<DjayRead, DjayE
             "{bad} records could not be decoded and were skipped (library treated as partial)"
         ));
     }
+    snap.playlist_index = crate::index::inspect(conn, &snap, &facts);
+    if let Some(index) = &snap.playlist_index {
+        if let Some(reason) = &index.problem {
+            snap.warnings.push(reason.clone());
+        } else if !index.unlisted.is_empty() || !index.inconsistent.is_empty() {
+            snap.warnings.push(format!(
+                "djay playlist browser: {} unlisted, {} with inconsistent links",
+                index.unlisted.len(),
+                index.inconsistent.len()
+            ));
+        }
+    }
     snap.tracks = tracks;
     snap.cues = cues;
-    tx.finish()?;
     snap.seal();
     Ok(DjayRead {
         snapshot: snap,
@@ -817,6 +880,15 @@ pub fn top_level(records: &[(String, Option<String>, Option<i64>)]) -> TopLevel 
         return TopLevel::Unknown(
             "djay has no playlists yet, so TwoLibrary cannot tell where top-level playlists belong. Create any playlist in djay, then sync again.".into(),
         );
+    }
+    if records
+        .iter()
+        .any(|(id, parent, ty)| id == crate::index::ROOT && parent.is_none() && *ty != Some(1))
+    {
+        return TopLevel::Parent {
+            uuid: crate::index::ROOT.into(),
+            in_collection: true,
+        };
     }
     let ids: BTreeSet<&str> = records.iter().map(|r| r.0.as_str()).collect();
     let mut outside: BTreeMap<&str, usize> = BTreeMap::new();

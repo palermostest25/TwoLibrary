@@ -404,6 +404,68 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn op_label(&self, action: &Action, entity: &EntityRef) -> String {
+        match action {
+            Action::UpdateCues { changes, .. } => {
+                let parts: Vec<String> = changes
+                    .iter()
+                    .map(|c| match (&c.before, &c.after) {
+                        (None, Some(_)) => format!("add {}", c.key),
+                        (Some(_), None) => format!("remove {}", c.key),
+                        _ => format!("update {}", c.key),
+                    })
+                    .collect();
+                let track = match entity {
+                    EntityRef::Track { track } | EntityRef::TrackCue { track, .. } => {
+                        self.label(&EntityRef::Track { track: *track })
+                    }
+                    _ => self.label(entity),
+                };
+                format!("{track} · {}", parts.join(", "))
+            }
+            Action::SetPlaylistEntries {
+                expected, desired, ..
+            } => {
+                let name = match entity {
+                    EntityRef::Playlist { playlist } | EntityRef::PlaylistEntries { playlist } => {
+                        self.label(&EntityRef::Playlist {
+                            playlist: *playlist,
+                        })
+                    }
+                    _ => self.label(entity),
+                };
+                format!("{name} · {} → {} tracks", expected.len(), desired.len())
+            }
+            Action::CreatePlaylist {
+                name,
+                entries,
+                kind,
+                ..
+            } => {
+                if *kind == PlaylistKind::Folder {
+                    format!("Create folder “{name}”")
+                } else {
+                    format!("Create “{name}” · {} tracks", entries.len())
+                }
+            }
+            Action::RepairPlaylist {
+                expected_name,
+                expected_entries,
+                ..
+            } => format!(
+                "Reconnect “{expected_name}” in djay Pro · {} tracks",
+                expected_entries.len()
+            ),
+            Action::RenamePlaylist {
+                expected, desired, ..
+            } => format!("Rename “{expected}” → “{desired}”"),
+            Action::MovePlaylist { .. } => format!("Move “{}”", self.label(entity)),
+            Action::DeletePlaylist { expected_name, .. } => {
+                format!("Delete “{expected_name}”")
+            }
+        }
+    }
+
     fn push_op(
         &mut self,
         target: Side,
@@ -413,6 +475,7 @@ impl<'a> Ctx<'a> {
         entity: EntityRef,
     ) {
         let from = target.other();
+        let label = self.op_label(&action, &entity);
         let direction = match entity {
             EntityRef::Playlist { .. } | EntityRef::PlaylistEntries { .. } => self
                 .input
@@ -427,7 +490,7 @@ impl<'a> Ctx<'a> {
                 target,
                 reason: format!("sync direction excludes {} -> {}", from, target),
                 missing: vec![],
-                summary: action.summary(),
+                summary: label,
             });
             return;
         }
@@ -446,7 +509,7 @@ impl<'a> Ctx<'a> {
                     target.display_name()
                 ),
                 missing: vec![],
-                summary: action.summary(),
+                summary: label,
             });
             return;
         }
@@ -468,7 +531,7 @@ impl<'a> Ctx<'a> {
                     target.other().display_name()
                 ),
                 missing,
-                summary: action.summary(),
+                summary: label,
             });
             return;
         }
@@ -480,6 +543,7 @@ impl<'a> Ctx<'a> {
             action,
             depends_on: vec![],
             reason,
+            label,
         });
     }
 
@@ -696,6 +760,10 @@ pub fn plan_sync(input: &SyncInput) -> Plan {
 
 fn plan_cues(ctx: &mut Ctx) {
     let input = ctx.input;
+    if input.options.direction == Direction::Off {
+        return;
+    }
+    let one_way = input.options.direction.source_side();
     for m in input.tracks {
         let (Some(rid), Some(did)) = (&m.rekordbox, &m.djay) else {
             continue;
@@ -768,19 +836,25 @@ fn plan_cues(ctx: &mut Ctx) {
                         }
                         (true, true) => {
                             if !equiv(r, d) {
-                                let what = match (r, d) {
-                                    (None, Some(_)) | (Some(_), None) => {
-                                        "deleted on one side and edited on the other"
+                                match one_way {
+                                    Some(Side::Rekordbox) => push(Side::Djay, k, d, r),
+                                    Some(Side::Djay) => push(Side::Rekordbox, k, r, d),
+                                    None => {
+                                        let what = match (r, d) {
+                                            (None, Some(_)) | (Some(_), None) => {
+                                                "deleted on one side and edited on the other"
+                                            }
+                                            _ => "edited differently in both apps",
+                                        };
+                                        ctx.conflict(
+                                            entity,
+                                            format!("{k} {what}"),
+                                            js(&br.get(k)),
+                                            js(&r),
+                                            js(&d),
+                                        );
                                     }
-                                    _ => "edited differently in both apps",
-                                };
-                                ctx.conflict(
-                                    entity,
-                                    format!("{k} {what}"),
-                                    js(&br.get(k)),
-                                    js(&r),
-                                    js(&d),
-                                );
+                                }
                             }
                         }
                     }
@@ -790,9 +864,8 @@ fn plan_cues(ctx: &mut Ctx) {
                     (None, Some(_)) => push(Side::Rekordbox, k, None, d),
                     (Some(x), Some(y)) if !x.equivalent(y, CROSS_APP_TOLERANCE_US) => {
                         let desc = format!("{k} differs between the apps (initial reconciliation; choose a source)");
-                        match input
-                            .options
-                            .initial_source_cues
+                        match one_way
+                            .or(input.options.initial_source_cues)
                             .or_else(|| ctx.decision(&entity, &desc))
                         {
                             Some(Side::Rekordbox) => push(Side::Djay, k, d, r),
@@ -878,6 +951,13 @@ fn plan_cues(ctx: &mut Ctx) {
 
 fn plan_playlists(ctx: &mut Ctx) {
     let input = ctx.input;
+    let pdir = input
+        .options
+        .playlist_direction
+        .unwrap_or(input.options.direction);
+    if pdir == Direction::Off {
+        return;
+    }
     // Parents before children so creations can depend on each other.
     let mut order: Vec<&PlaylistMapping> = input.playlists.iter().collect();
     let depth = |m: &PlaylistMapping| -> usize {
@@ -903,6 +983,56 @@ fn plan_playlists(ctx: &mut Ctx) {
             .as_ref()
             .and_then(|id| input.rekordbox.playlists.get(id));
         let dp = m.djay.as_ref().and_then(|id| input.djay.playlists.get(id));
+        if let Some(index) = &input.djay.playlist_index {
+            let hidden = dp.is_some_and(|p| index.unlisted.contains(&p.native_id));
+            let mismatch = dp.is_some_and(|p| index.inconsistent.contains(&p.native_id));
+            if hidden || mismatch || index.problem.is_some() {
+                // Reconnect any cleanly unlisted static djay playlist that
+                // TwoLibrary already paired/synced with rekordbox (e.g. written
+                // before v0.5.0 without YapDatabase browser entries).
+                if hidden && !mismatch && index.problem.is_none() {
+                    if let (Some(d), Some(r)) = (dp, rp) {
+                        let d_state = ctx.project(Side::Djay, d);
+                        let r_state = ctx.project(Side::Rekordbox, r);
+                        let known_pair = input
+                            .baseline
+                            .playlists
+                            .get(&c)
+                            .is_some_and(|b| b.rekordbox.is_some())
+                            || d_state.entries == r_state.entries;
+                        if d.is_writable() && d.kind == PlaylistKind::Static && known_pair {
+                            ctx.push_op(
+                                Side::Djay,
+                                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+                                Action::RepairPlaylist {
+                                    playlist_native_id: d.native_id.clone(),
+                                    canonical: c,
+                                    expected_name: d.name.clone(),
+                                    expected_entries: d
+                                        .entries
+                                        .iter()
+                                        .map(|e| e.track_native_id.clone())
+                                        .collect(),
+                                },
+                                "Reconnect this playlist into djay Pro’s browser so it appears in djay without creating a duplicate".into(),
+                                entity,
+                            );
+                            continue;
+                        }
+                    }
+                }
+                ctx.plan.blocked.push(Blocked {
+                    entity,
+                    target: Side::Djay,
+                    missing: vec![],
+                    reason: index.problem.clone().unwrap_or_else(|| {
+                        "The djay browser and its playlist records disagree. Left untouched to avoid duplicates.".into()
+                    }),
+                    summary: dp.or(rp).map(|p| p.name.clone()).unwrap_or_default(),
+                });
+                continue;
+            }
+        }
         let readable = |p: &Playlist| matches!(p.kind, PlaylistKind::Static | PlaylistKind::Folder);
         if rp.is_some_and(|p| !readable(p)) || dp.is_some_and(|p| !readable(p)) {
             unsupported += 1; // smart playlists and unknown kinds
@@ -956,7 +1086,8 @@ fn plan_playlists(ctx: &mut Ctx) {
                         continue;
                     }
                     let unchanged_here = base.and_then(|b| b.side(have)) == Some(&state);
-                    if unchanged_here {
+                    let one_way = pdir.source_side();
+                    if unchanged_here || one_way == Some(missing) {
                         let expected = one
                             .entries
                             .iter()
@@ -974,6 +1105,15 @@ fn plan_playlists(ctx: &mut Ctx) {
                             format!("deleted in {}", missing.display_name()),
                             entity,
                         );
+                    } else if one_way == Some(have) {
+                        // Authoritative source still has (and edited) this playlist: skip conflict.
+                        ctx.plan.held.push(Blocked {
+                            entity,
+                            target: have,
+                            reason: format!("sync direction excludes {} -> {}", missing, have),
+                            missing: vec![],
+                            summary: format!("delete {:?}", one.name),
+                        });
                     } else {
                         ctx.conflict(
                             entity,
@@ -1125,6 +1265,12 @@ fn plan_pair(
         _ => (None, None),
     };
     let initial = br.is_none();
+    let pdir = ctx
+        .input
+        .options
+        .playlist_direction
+        .unwrap_or(ctx.input.options.direction);
+    let one_way = pdir.source_side();
     let src = ctx.input.options.initial_source_playlists;
     let initial_name_desc = format!("named differently: {:?} vs {:?}", rs.name, ds.name);
 
@@ -1135,12 +1281,15 @@ fn plan_pair(
         || rs.name == ctx.name_in(Side::Rekordbox, Side::Djay, d);
     if !same_name {
         let decision = if initial {
-            src.or_else(|| ctx.decision(&entity, &initial_name_desc))
+            one_way
+                .or(src)
+                .or_else(|| ctx.decision(&entity, &initial_name_desc))
         } else {
             match (rs.name != br.unwrap().name, ds.name != bd.unwrap().name) {
                 (true, false) => Some(Side::Rekordbox),
                 (false, true) => Some(Side::Djay),
-                _ => None,
+                (true, true) => one_way,
+                (false, false) => None,
             }
         };
         // Different since before the last sync (e.g. a folder path added
@@ -1192,7 +1341,8 @@ fn plan_pair(
         ) {
             (true, false) => Some(Side::Rekordbox),
             (false, true) => Some(Side::Djay),
-            _ => None,
+            (true, true) => one_way,
+            (false, false) => None,
         };
         let unchanged = rs.parent == br.unwrap().parent && ds.parent == bd.unwrap().parent;
         match decision {
@@ -1244,7 +1394,10 @@ fn plan_pair(
     let initial_entries_desc =
         "entries differ between the apps (initial reconciliation; choose a source)";
     let merged: Result<Vec<EntryRef>, String> = if initial {
-        match src.or_else(|| ctx.decision(&eentity, initial_entries_desc)) {
+        match one_way
+            .or(src)
+            .or_else(|| ctx.decision(&eentity, initial_entries_desc))
+        {
             Some(Side::Rekordbox) => Ok(rs.entries.clone()),
             Some(Side::Djay) => Ok(ds.entries.clone()),
             None if ctx.input.options.merge_playlists => {
@@ -1264,15 +1417,19 @@ fn plan_pair(
             }
             (true, false) => Ok(rs.entries.clone()),
             (false, true) => Ok(ds.entries.clone()),
-            (true, true) if br.entries == bd.entries => {
-                crate::merge::diff3(&br.entries, &rs.entries, &ds.entries).map_err(|e| {
-                    format!(
-                        "entries changed in both apps at overlapping positions (base index {})",
-                        e.base_start
-                    )
-                })
-            }
-            (true, true) => Err("entries changed in both apps".into()),
+            (true, true) => match one_way {
+                Some(Side::Rekordbox) => Ok(rs.entries.clone()),
+                Some(Side::Djay) => Ok(ds.entries.clone()),
+                None if br.entries == bd.entries => {
+                    crate::merge::diff3(&br.entries, &rs.entries, &ds.entries).map_err(|e| {
+                        format!(
+                            "entries changed in both apps at overlapping positions (base index {})",
+                            e.base_start
+                        )
+                    })
+                }
+                None => Err("entries changed in both apps".into()),
+            },
         }
     };
     match merged {
@@ -1348,6 +1505,7 @@ pub fn advance_baseline(
     for b in plan.blocked.iter().chain(plan.held.iter()) {
         freeze(&b.entity);
     }
+    let mut repaired_pl: BTreeSet<Uuid> = BTreeSet::new();
     for op in &plan.ops {
         if failed_ops.contains(&op.op_id) {
             match &op.action {
@@ -1358,10 +1516,13 @@ pub fn advance_baseline(
                 | Action::RenamePlaylist { canonical, .. }
                 | Action::MovePlaylist { canonical, .. }
                 | Action::CreatePlaylist { canonical, .. }
+                | Action::RepairPlaylist { canonical, .. }
                 | Action::DeletePlaylist { canonical, .. } => freeze(&EntityRef::Playlist {
                     playlist: *canonical,
                 }),
             }
+        } else if let Action::RepairPlaylist { canonical, .. } = &op.action {
+            repaired_pl.insert(*canonical);
         }
     }
 
@@ -1509,6 +1670,19 @@ pub fn advance_baseline(
                 && (x.entries != y.entries || x.name != y.name)
             {
                 continue;
+            }
+        }
+        // A repair only restored browser membership: if rekordbox and djay
+        // still differ on entries after repair, keep the old baseline so the
+        // follow-up comparison propagates those edits cleanly.
+        if repaired_pl.contains(&m.canonical_id) {
+            if let (Some(x), Some(y)) = (&r, &d) {
+                if x.entries != y.entries {
+                    if let Some(b) = old.playlists.get(&m.canonical_id) {
+                        out.playlists.insert(m.canonical_id, b.clone());
+                    }
+                    continue;
+                }
             }
         }
         out.playlists.insert(

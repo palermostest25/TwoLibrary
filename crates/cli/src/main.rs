@@ -231,6 +231,7 @@ enum DirArg {
     Both,
     RekordboxToDjay,
     DjayToRekordbox,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -258,10 +259,11 @@ impl Out {
 fn parse_direction(v: &str) -> Result<Direction, AppError> {
     match v {
         "both" => Ok(Direction::Both),
-        "rekordbox-to-djay" => Ok(Direction::RekordboxToDjay),
-        "djay-to-rekordbox" => Ok(Direction::DjayToRekordbox),
+        "rekordbox-to-djay" | "rekordbox_to_djay" => Ok(Direction::RekordboxToDjay),
+        "djay-to-rekordbox" | "djay_to_rekordbox" => Ok(Direction::DjayToRekordbox),
+        "off" => Ok(Direction::Off),
         _ => Err(AppError::Config(
-            "direction: both | rekordbox-to-djay | djay-to-rekordbox".into(),
+            "direction: both | rekordbox-to-djay | djay-to-rekordbox | off".into(),
         )),
     }
 }
@@ -474,6 +476,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
                         DirArg::Both => Direction::Both,
                         DirArg::RekordboxToDjay => Direction::RekordboxToDjay,
                         DirArg::DjayToRekordbox => Direction::DjayToRekordbox,
+                        DirArg::Off => Direction::Off,
                     };
                     o.initial_source_cues = initial_cues.map(Into::into);
                     o.initial_source_playlists = initial_playlists.map(Into::into);
@@ -489,7 +492,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
                         );
                         let lim = if verbose { usize::MAX } else { 15 };
                         for op in p.ops.iter().take(lim) {
-                            t += &format!("  -> {}: {}\n", op.target, op.action.summary());
+                            t += &format!("  -> {}: {}\n", op.target, op.display_summary());
                         }
                         for c in p.conflicts.iter().take(lim) {
                             t += &format!("  conflict {}: {}\n", c.conflict_id, c.description);

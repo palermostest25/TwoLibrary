@@ -284,6 +284,7 @@ pub fn apply_ops(setup: &RbWriteSetup, ops: &[Op]) -> Result<WriteJournal, RbWri
         if matches!(
             op.action,
             Action::CreatePlaylist { .. }
+                | Action::RepairPlaylist { .. }
                 | Action::DeletePlaylist { .. }
                 | Action::MovePlaylist { .. }
         ) {

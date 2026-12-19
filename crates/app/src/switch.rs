@@ -10,7 +10,30 @@ use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use twolibrary_core::compat::Capability;
 use twolibrary_core::model::Side;
+use twolibrary_core::plan::{Action, Blocked};
+
+/// True for permanent cross-app format limits (e.g. djay has no memory cues;
+/// rekordbox doesn't support creating new playlists from outside yet). These
+/// are informational notes, not errors or pending changes.
+pub fn is_permanent_limit(b: &Blocked) -> bool {
+    if b.missing.is_empty() {
+        return false;
+    }
+    match b.target {
+        Side::Djay => b.missing.iter().all(|c| *c == Capability::WriteMemoryCues),
+        Side::Rekordbox => b.missing.iter().all(|c| {
+            matches!(
+                c,
+                Capability::CreatePlaylist
+                    | Capability::CreateFolder
+                    | Capability::DeletePlaylist
+                    | Capability::MovePlaylist
+            )
+        }),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +83,7 @@ pub fn status(sess: &mut Session) -> Status {
     if sess.config.performance_lock {
         return base(
             SyncState::Locked,
-            "Performance Lock is on".into(),
+            "Performance Lock is on — pausing scans and writes".into(),
             None,
             0,
             0,
@@ -69,30 +92,81 @@ pub fn status(sess: &mut Session) -> Status {
     let opts = sess.config.sync_options();
     match plan(sess, opts) {
         Err(e) => base(SyncState::Blocked, e.to_string(), None, 0, 0),
-        Ok((p, _)) => {
-            let pending = p.ops.len() + p.blocked.len() + p.held.len();
+        Ok((p, scan)) => {
+            let actionable_blocked: Vec<&Blocked> = p
+                .blocked
+                .iter()
+                .filter(|b| !is_permanent_limit(b))
+                .collect();
+            let repairs = p
+                .ops
+                .iter()
+                .filter(|o| matches!(o.action, Action::RepairPlaylist { .. }))
+                .count();
             let (state, msg) = if !p.conflicts.is_empty() {
                 (
                     SyncState::Conflict,
-                    format!("{} conflicts need a decision", p.conflicts.len()),
-                )
-            } else if pending > 0 {
-                let why = if !p.ops.is_empty() {
                     format!(
-                        "{} changes ready to write when the target app is closed",
+                        "{} {} need your decision",
+                        p.conflicts.len(),
+                        if p.conflicts.len() == 1 {
+                            "conflict"
+                        } else {
+                            "conflicts"
+                        }
+                    ),
+                )
+            } else if !p.ops.is_empty() {
+                let needs_rb = p.ops_for(Side::Rekordbox).next().is_some() && rb == Some(true);
+                let needs_dj = p.ops_for(Side::Djay).next().is_some() && dj == Some(true);
+                let msg = if repairs == p.ops.len() {
+                    if needs_dj {
+                        format!(
+                            "{repairs} playlists ready to reconnect in djay Pro — quit djay Pro first"
+                        )
+                    } else {
+                        format!("{repairs} playlists ready to reconnect in djay Pro")
+                    }
+                } else if needs_rb && needs_dj {
+                    format!(
+                        "{} changes ready — quit rekordbox and djay Pro to sync",
                         p.ops.len()
                     )
+                } else if needs_dj {
+                    format!("{} changes ready — quit djay Pro to sync", p.ops.len())
+                } else if needs_rb {
+                    format!("{} changes ready — quit rekordbox to sync", p.ops.len())
                 } else {
                     format!(
-                        "{} changes are waiting for validated write support",
-                        p.blocked.len() + p.held.len()
+                        "{} {} ready to sync",
+                        p.ops.len(),
+                        if p.ops.len() == 1 {
+                            "change"
+                        } else {
+                            "changes"
+                        }
                     )
                 };
-                (SyncState::Pending, why)
+                (SyncState::Pending, msg)
+            } else if let Some(problem) = &scan.djay.index_problem {
+                (SyncState::Blocked, problem.clone())
+            } else if !actionable_blocked.is_empty() {
+                (
+                    SyncState::Blocked,
+                    format!(
+                        "{} {} could not be planned — open Sync for details",
+                        actionable_blocked.len(),
+                        if actionable_blocked.len() == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        }
+                    ),
+                )
             } else {
-                (SyncState::Ready, "libraries are in step".into())
+                (SyncState::Ready, "Libraries are in sync".into())
             };
-            base(state, msg, Some(p.plan_id), pending, p.conflicts.len())
+            base(state, msg, Some(p.plan_id), p.ops.len(), p.conflicts.len())
         }
     }
 }
@@ -191,6 +265,13 @@ pub fn switch_to(
     Ok(r)
 }
 
+fn watch_files(cfg: &crate::config::Config) -> Vec<std::path::PathBuf> {
+    [cfg.rekordbox_db.clone(), cfg.djay_db.clone()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Background agent: watches both libraries and the two processes; when an
 /// app quits and auto-sync is on, plans and applies validated changes.
 /// Returns when `stop` is set. Holds the single-instance lock.
@@ -202,32 +283,36 @@ pub fn run_agent(
 ) -> Result<()> {
     let _lock = twolibrary_platform::lock::ExclusiveLock::try_acquire(&sess.paths.agent_lock())?
         .ok_or_else(|| AppError::Blocked("another TwoLibrary agent is already running".into()))?;
-    let files: Vec<std::path::PathBuf> = [
-        sess.config.rekordbox_db.clone(),
-        sess.config.djay_db.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let watcher = twolibrary_platform::watch::DebouncedWatcher::new(&files).ok();
+    // Poll at least once per second for setting/process updates (no DB reads
+    // happen when nothing changed), so Performance Lock and app quits feel
+    // instant without needing a restart.
+    let tick = poll.min(Duration::from_secs(1));
+    let mut watcher =
+        twolibrary_platform::watch::DebouncedWatcher::new(&watch_files(&sess.config)).ok();
     let mut was_running = [running(sess, Side::Rekordbox), running(sess, Side::Djay)];
     let mut st = status(sess);
     sess.store.set_setting("agent_status", &st)?;
     on_status(&st);
     while !stop.load(Ordering::Relaxed) {
         let changed = match &watcher {
-            Some(w) => !w.next_batch(poll, Duration::from_millis(750)).is_empty(),
+            Some(w) => !w.next_batch(tick, Duration::from_millis(600)).is_empty(),
             None => {
-                std::thread::sleep(poll);
+                std::thread::sleep(tick);
                 false
             }
         };
-        // Settings changed in the window (Performance Lock, directions…)
-        // take effect at once, without restarting.
+        // Settings changed in the window (Performance Lock, directions, library
+        // paths…) take effect at once, without restarting.
         let fresh = crate::config::Config::load(&sess.store)?;
+        let paths_changed =
+            fresh.rekordbox_db != sess.config.rekordbox_db || fresh.djay_db != sess.config.djay_db;
         let settings_changed = fresh != sess.config;
         if settings_changed {
             sess.config = fresh;
+        }
+        if paths_changed {
+            watcher =
+                twolibrary_platform::watch::DebouncedWatcher::new(&watch_files(&sess.config)).ok();
         }
         let now = [running(sess, Side::Rekordbox), running(sess, Side::Djay)];
         let quit = (0..2).any(|i| was_running[i] == Some(true) && now[i] == Some(false));
@@ -239,6 +324,7 @@ pub fn run_agent(
         st = status(sess);
         if quit
             && sess.config.auto_sync
+            && !sess.config.performance_lock
             && st.state == SyncState::Pending
             && sess.config.writes_allowed()
         {

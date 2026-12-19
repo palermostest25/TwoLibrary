@@ -88,7 +88,18 @@ impl Session {
                 Ok(twolibrary_rekordbox::read_library(db, key.as_ref())?)
             }
             Side::Djay => {
-                Ok(twolibrary_djay::read_library(self.config.djay_db_or_err()?)?.snapshot)
+                let mut snap =
+                    twolibrary_djay::read_library(self.config.djay_db_or_err()?)?.snapshot;
+                if snap.playlist_index.is_none() {
+                    let reason="This library has no recognized djay browser index. Playlist sync is paused.".to_owned();
+                    snap.warnings.push(reason.clone());
+                    snap.playlist_index = Some(twolibrary_core::model::PlaylistIndex {
+                        problem: Some(reason),
+                        ..Default::default()
+                    });
+                    snap.seal();
+                }
+                Ok(snap)
             }
         }
     }
@@ -205,6 +216,10 @@ pub struct SideSummary {
     pub tracks: usize,
     pub cues: usize,
     pub playlists: usize,
+    pub playlist_records: usize,
+    pub unlisted: usize,
+    pub inconsistent: usize,
+    pub index_problem: Option<String>,
     pub capabilities: Vec<String>,
     pub write_status: String,
     pub warnings: Vec<String>,
@@ -298,7 +313,14 @@ fn summary(s: &LibrarySnapshot, sess: &Session) -> SideSummary {
         availability: s.availability,
         tracks: s.live_tracks().count(),
         cues: s.cues.values().map(|v| v.len()).sum(),
-        playlists: s.playlists.len(),
+        playlists: s.playlists.keys().filter(|id| s.listed(id)).count(),
+        playlist_records: s.playlists.len(),
+        unlisted: s.playlist_index.as_ref().map_or(0, |i| i.unlisted.len()),
+        inconsistent: s
+            .playlist_index
+            .as_ref()
+            .map_or(0, |i| i.inconsistent.len()),
+        index_problem: s.playlist_index.as_ref().and_then(|i| i.problem.clone()),
         capabilities: caps.iter().map(|c| format!("{c:?}")).collect(),
         write_status: sess.write_status(s),
         warnings: s.warnings.clone(),
@@ -395,7 +417,14 @@ pub fn scan(sess: &mut Session) -> Result<Scanned> {
         dormant: m.dormant.len(),
         playlists_paired: pls
             .iter()
-            .filter(|p| p.rekordbox.is_some() && p.djay.is_some())
+            .filter(|p| {
+                p.rekordbox
+                    .as_ref()
+                    .is_some_and(|id| rb.playlists.contains_key(id))
+                    && p.djay
+                        .as_ref()
+                        .is_some_and(|id| dj.playlists.contains_key(id) && dj.listed(id))
+            })
             .count(),
         files_hashed: hasher.hashed,
         notes,
@@ -475,7 +504,7 @@ pub struct ApplyReport {
 }
 
 /// Apply a stored plan. If a library changed since the plan was made, the
-/// libraries are compared again and the fresh plan is applied instead.
+/// comparison must still produce exactly the reviewed changes.
 pub fn apply(sess: &mut Session, plan_id: &str) -> Result<ApplyReport> {
     apply_inner(sess, plan_id, false)
 }
@@ -491,7 +520,9 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
         .load_sync_plan(plan_id)?
         .ok_or_else(|| AppError::Blocked(format!("no stored sync plan {plan_id}")))?;
     if !plan.ops.is_empty() && !sess.config.writes_allowed() {
-        return Err(AppError::Blocked("Writing to rekordbox and djay is turned off. Turn on “Write changes to rekordbox and djay” in Settings.".into()));
+        return Err(AppError::Blocked(
+            "Writing to rekordbox and djay is disabled in this configuration.".into(),
+        ));
     }
     let rb = sess.read_side(Side::Rekordbox)?;
     let dj = sess.read_side(Side::Djay)?;
@@ -509,7 +540,22 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
         }
         let opts = sess.config.sync_options();
         let (fresh, _) = plan_fn(sess, opts)?;
+        if fresh.ops != plan.ops || fresh.conflicts != plan.conflicts {
+            return Err(AppError::Blocked(
+                "Your libraries changed after this preview was made. Review the updated changes, then press Sync again.".into(),
+            ));
+        }
         return apply_inner(sess, &fresh.plan_id, true);
+    }
+    for side in Side::BOTH {
+        if plan.ops_for(side).next().is_some()
+            && !matches!(sess.probe.is_running(dj_app(side)), Ok(false))
+        {
+            return Err(AppError::Blocked(format!(
+                "Quit {} before syncing. Nothing was written.",
+                side.display_name()
+            )));
+        }
     }
     let tracks = sess.store.track_mappings()?;
     let mut playlists = sess.store.playlist_mappings()?;
@@ -624,6 +670,11 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
     let rb_after = sess.read_side(Side::Rekordbox)?;
     let dj_after = sess.read_side(Side::Djay)?;
     let failed_ids: BTreeSet<String> = failed.keys().cloned().collect();
+    let op_labels: BTreeMap<&str, String> = plan
+        .ops
+        .iter()
+        .map(|o| (o.op_id.as_str(), o.display_summary()))
+        .collect();
     let old = sess.store.baseline()?;
     let new = advance_baseline(
         &old,
@@ -657,7 +708,13 @@ fn apply_inner(sess: &mut Session, plan_id: &str, refreshed: bool) -> Result<App
     let report = ApplyReport {
         plan_id: plan.plan_id.clone(),
         applied,
-        failed: failed.into_iter().collect(),
+        failed: failed
+            .into_iter()
+            .map(|(id, why)| {
+                let name = op_labels.get(id.as_str()).cloned().unwrap_or(id);
+                (name, why)
+            })
+            .collect(),
         sides_written,
         backups,
         conflicts: plan.conflicts.len(),

@@ -230,8 +230,12 @@ struct OpView: Decodable, Identifiable {
     var reason: String
     /// "cues" or "playlists".
     var domain: String?
+    /// "cues", "create", "repair", "update", "rename", "move", "delete".
+    var kind: String?
+    var repair: Bool?
     var id: String { op_id }
     var isCues: Bool { domain == "cues" }
+    var isRepair: Bool { repair == true || kind == "repair" }
 }
 
 /// What a plan entry is about ("track_cue", "playlist", "playlist_entries", "track").
@@ -262,7 +266,17 @@ struct PlanBlocked: Decodable, Identifiable, Hashable {
     var target: String
     var reason: String
     var summary: String
-    var id: String { target + summary + reason }
+    var missing: [String]?
+    var id: String { target + "|" + summary + "|" + reason }
+
+    /// Permanent cross-app format limits (e.g. djay has no memory cues,
+    /// rekordbox doesn't accept new playlists from outside yet).
+    var isPermanentLimit: Bool {
+        guard let m = missing, !m.isEmpty else { return false }
+        if target == "djay" { return m.allSatisfy { $0 == "WriteMemoryCues" } }
+        let rbTree: Set<String> = ["CreatePlaylist", "CreateFolder", "DeletePlaylist", "MovePlaylist"]
+        return m.allSatisfy { rbTree.contains($0) }
+    }
 }
 
 struct SyncPlan: Decodable {
@@ -279,6 +293,10 @@ struct SideSummary: Decodable {
     var tracks: Int
     var cues: Int
     var playlists: Int
+    var playlist_records: Int?
+    var unlisted: Int?
+    var inconsistent: Int?
+    var index_problem: String?
     var write_status: String
     var warnings: [String]
 }
@@ -322,6 +340,11 @@ struct SidePlanResult: Decodable {
     var scan: ScanSummary
     var first_sync: Bool?
     var direction: String?
+    var playlist_direction: String?
+    var rekordbox_running: Bool?
+    var djay_running: Bool?
+    var performance_lock: Bool?
+    var permanent_limits: Int?
 }
 
 struct SyncApplyReport: Decodable {

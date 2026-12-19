@@ -115,9 +115,9 @@ impl Config {
             match_by_metadata: true,
             ..Default::default()
         });
-        // No longer settings: writes happen only when the user presses Sync
-        // (or turns on automatic sync), always after a verified backup; and
-        // a playlist in one app is always offered to the other.
+        // Writes happen only when the user presses Sync (or turns on automatic
+        // sync), always after a verified backup; and playlists in one app are
+        // always offered to the other unless playlist sync is Off.
         c.experimental_writes = true;
         c.create_missing_playlists = true;
         Ok(c)
@@ -131,11 +131,7 @@ impl Config {
 
     pub fn sync_options(&self) -> SyncOptions {
         // One-way sync: the source app wins the first comparison too.
-        let source = |d: Direction| match d {
-            Direction::RekordboxToDjay => Some(Side::Rekordbox),
-            Direction::DjayToRekordbox => Some(Side::Djay),
-            Direction::Both => None,
-        };
+        let source = |d: Direction| d.source_side();
         let pdir = self.playlist_direction();
         let playlist_source = source(pdir).or(self.initial_playlists);
         SyncOptions {

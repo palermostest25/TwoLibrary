@@ -46,9 +46,13 @@ memory cues stay unavailable because they are not implemented.
   cue writes stay disabled (no analysis changes by default).
 - **H-DJ-1**: djay 6 uses the djay 5 collections and classes listed in
   `crates/djay/src/library.rs`.
-- **H-DJ-2**: djay rebuilds or does not depend on YapDatabase extension tables
-  (views, relationships, FTS) for the touched collections. TwoLibrary does
-  not update extension tables, and the reader reports which exist.
+- **H-DJ-2**: djay displays playlists from YapDatabase extension tables
+  (`view_mediaItemPlaylistsView`, `view_mediaItemPlaylistView`,
+  `secondaryIndex_mediaItemPlaylistIndex`, `relationship_relationship`).
+  From 0.5.0 on, TwoLibrary audits those tables on read, updates them
+  atomically when writing or repairing playlists, increments `yap2`'s
+  `snapshot` counter, and refuses playlist writes if the extension layout is
+  unrecognised.
 - **H-DJ-3**: `ADCCuePoint.number` 0–7 = pads 1–8 and `endTime` > `time` is a
   hot loop; `colorIndex` palette unknown.
 

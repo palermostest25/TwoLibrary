@@ -14,10 +14,11 @@
         </Grid.RowDefinitions>
 
         <!-- Status bar -->
-        <Grid Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" ColumnSpacing="12">
+        <Grid Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" ColumnSpacing="14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -27,7 +28,11 @@
                 <TextBlock x:Name="StateMessage" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <TextBlock x:Name="AppsLabel" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <ToggleSwitch x:Name="HeaderPerfLock" Grid.Column="3" VerticalAlignment="Center" MinWidth="0"
+                          OnContent="Performance Lock" OffContent="Performance Lock"
+                          Toggled="HeaderPerfLock_Toggled"
+                          ToolTipService.ToolTip="Pause all background scans and writes while you play" />
+            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <ProgressRing x:Name="Busy" IsActive="False" Width="18" Height="18" />
                 <TextBlock x:Name="BusyText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
@@ -36,10 +41,10 @@
         <NavigationView x:Name="Nav" Grid.Row="1" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left" OpenPaneLength="200" SelectionChanged="Nav_SelectionChanged">
             <NavigationView.MenuItems>
                 <NavigationViewItem Content="Home" Tag="home" Icon="Home" IsSelected="True" />
-                <NavigationViewItem Content="USB Converter" Tag="usb" Icon="MapDrive" />
-                <NavigationViewItem Content="Libraries" Tag="libraries" Icon="Library" />
                 <NavigationViewItem Content="Sync" Tag="sync" Icon="Sync" />
                 <NavigationViewItem Content="Conflicts" Tag="conflicts" Icon="Important" />
+                <NavigationViewItem Content="Libraries" Tag="libraries" Icon="Library" />
+                <NavigationViewItem Content="USB Converter" Tag="usb" Icon="MapDrive" />
                 <NavigationViewItem Content="Backups" Tag="backups" Icon="Clock" />
                 <NavigationViewItem Content="Settings" Tag="settings" Icon="Setting" />
             </NavigationView.MenuItems>
@@ -91,13 +96,13 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <Button Content="Open USB Converter" Click="ShowUsb_Click" Style="{ThemeResource AccentButtonStyle}" />
+                                <Button Content="Open USB Converter" Click="ShowUsb_Click" />
                             </StackPanel>
                         </Border>
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Preview sync" Click="GoSync_Click" />
-                            <Button Content="Open rekordbox" Click="OpenRekordbox_Click" />
-                            <Button Content="Open djay Pro" Click="OpenDjay_Click" />
+                            <Button Content="Sync rekordbox ⇄ djay" Style="{ThemeResource AccentButtonStyle}" Click="GoSync_Click" />
+                            <Button Content="Switch to rekordbox" Click="OpenRekordbox_Click" />
+                            <Button Content="Switch to djay Pro" Click="OpenDjay_Click" />
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
@@ -239,7 +244,7 @@
                     </StackPanel>
                     <StackPanel Grid.Row="1">
                         <TextBlock x:Name="LibHeader" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                        <TextBlock x:Name="LibStatus" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="LibStatus" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontFamily="Consolas" />
                     </StackPanel>
                     <ListView x:Name="LibTracks" Grid.Row="2" SelectionMode="Single">
                         <ListView.Header>
@@ -278,44 +283,152 @@
                                            Text="Hot cues, loops and playlists between rekordbox and djay Pro. Every write is backed up first." />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Top">
-                                <Button Click="Sync_Click" ToolTipService.ToolTip="Read both libraries again and compare">
+                                <Button x:Name="CompareButton" Click="Sync_Click" ToolTipService.ToolTip="Read both libraries again and compare">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE72C;" FontSize="14" /><TextBlock Text="Compare" /></StackPanel>
                                 </Button>
-                                <Button x:Name="DiagButton" Content="Copy diagnostics" Click="Diagnostics_Click" ToolTipService.ToolTip="Copies a report of how both libraries are structured (no passphrases, no cue data) to send to the developer" />
+                                <Button Content="Reset decisions" Click="ResetDecisions_Click" ToolTipService.ToolTip="Clear saved conflict choices" />
+                                <Button x:Name="DiagButton" Content="Copy diagnostics" Click="Diagnostics_Click" ToolTipService.ToolTip="Copies a report of how both libraries are structured (no passphrases, no cue data)" />
                             </StackPanel>
                         </Grid>
 
-                        <!-- the two apps and the direction between them -->
+                        <InfoBar x:Name="SyncLockBar" IsOpen="False" IsClosable="False" Severity="Warning"
+                                 Title="Performance Lock is on"
+                                 Message="Background scans and all library writes are paused while you play. Turn it off when you're ready to sync.">
+                            <InfoBar.ActionButton>
+                                <Button Content="Turn off Performance Lock" Click="Unlock_Click" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
+
+                        <!-- the two apps -->
                         <Grid ColumnSpacing="14">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="210" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Border Style="{StaticResource CardStyle}">
                                 <StackPanel Spacing="6">
                                     <TextBlock Text="rekordbox" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     <TextBlock x:Name="RbVersion" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock x:Name="RbStats" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="RbStats" Text="— tracks · — cues · — playlists" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                     <TextBlock x:Name="RbWarn" Foreground="{ThemeResource SystemFillColorCautionBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                                 </StackPanel>
                             </Border>
-                            <RadioButtons x:Name="DirectionChoice" Grid.Column="1" Header="Direction" SelectionChanged="SyncDirection_Changed">
-                                <x:String>Both ways</x:String>
-                                <x:String>rekordbox → djay</x:String>
-                                <x:String>djay → rekordbox</x:String>
-                            </RadioButtons>
-                            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                            <Border Grid.Column="1" Style="{StaticResource CardStyle}">
                                 <StackPanel Spacing="6">
                                     <TextBlock Text="djay Pro" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     <TextBlock x:Name="DjVersion" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock x:Name="DjStats" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="DjStats" Text="— tracks · — cues · — playlists" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="DjUnlisted" Foreground="{ThemeResource SystemFillColorCautionBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                                     <TextBlock x:Name="DjWarn" Foreground="{ThemeResource SystemFillColorCautionBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                                 </StackPanel>
                             </Border>
                         </Grid>
 
+                        <!-- what to sync -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="What to sync" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="20">
+                                    <ComboBox x:Name="CueDirectionBox" Header="Cues &amp; loops" Width="210" SelectionChanged="SyncSetting_Changed">
+                                        <ComboBoxItem Content="Both ways" Tag="both" />
+                                        <ComboBoxItem Content="rekordbox → djay" Tag="rekordbox_to_djay" />
+                                        <ComboBoxItem Content="djay → rekordbox" Tag="djay_to_rekordbox" />
+                                        <ComboBoxItem Content="Off" Tag="off" />
+                                    </ComboBox>
+                                    <ComboBox x:Name="PlaylistDirectionBox" Header="Playlists" Width="210" SelectionChanged="SyncSetting_Changed">
+                                        <ComboBoxItem Content="Both ways" Tag="both" />
+                                        <ComboBoxItem Content="rekordbox → djay" Tag="rekordbox_to_djay" />
+                                        <ComboBoxItem Content="djay → rekordbox" Tag="djay_to_rekordbox" />
+                                        <ComboBoxItem Content="Off" Tag="off" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel x:Name="FirstSyncPanel" Orientation="Horizontal" Spacing="20" Visibility="Collapsed">
+                                    <ComboBox x:Name="FirstSyncCuesBox" Header="First sync: differing cues" Width="210" SelectionChanged="SyncSetting_Changed">
+                                        <ComboBoxItem Content="Ask me" Tag="ask" />
+                                        <ComboBoxItem Content="rekordbox wins" Tag="rekordbox" />
+                                        <ComboBoxItem Content="djay Pro wins" Tag="djay" />
+                                    </ComboBox>
+                                    <ComboBox x:Name="FirstSyncPlaylistsBox" Header="First sync: differing playlists" Width="210" SelectionChanged="SyncSetting_Changed">
+                                        <ComboBoxItem Content="Merge both" Tag="merge" />
+                                        <ComboBoxItem Content="Ask me" Tag="ask" />
+                                        <ComboBoxItem Content="rekordbox wins" Tag="rekordbox" />
+                                        <ComboBoxItem Content="djay Pro wins" Tag="djay" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <TextBlock x:Name="OneWayNote" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Text="One-way: the source app always wins whenever the two differ — no conflicts to resolve." />
+                            </StackPanel>
+                        </Border>
+
                         <InfoBar x:Name="SyncInfo" IsOpen="False" IsClosable="True" />
+                        <InfoBar x:Name="SyncRepairBar" IsOpen="False" IsClosable="False" Severity="Informational" />
+
+                        <!-- decisions -->
+                        <Border x:Name="SyncConflictsCard" Style="{StaticResource CardStyle}" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="SyncConflictsHeader" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="SyncConflictsText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Button Content="Decide one by one…" Style="{ThemeResource AccentButtonStyle}" Click="GoConflicts_Click" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- changes -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <TextBlock x:Name="SyncHeadline" Text="Not compared yet" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                                        <TextBlock x:Name="ApplyBlocker" Foreground="{ThemeResource SystemFillColorCautionBrush}" VerticalAlignment="Center" />
+                                        <Button x:Name="MarkSyncedButton" Content="Mark as in sync" Visibility="Collapsed" Click="Apply_Click" />
+                                        <Button x:Name="ApplyButton" Content="Sync" Style="{ThemeResource AccentButtonStyle}" Click="Apply_Click" IsEnabled="False" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock x:Name="SyncEmptyText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                                <ItemsControl x:Name="SyncOps">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Padding="0,3">
+                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Detail}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="SyncHeldNote" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- actionable issues -->
+                        <Border x:Name="SyncBlockedCard" Style="{StaticResource CardStyle}" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="SyncBlockedHeader" Style="{ThemeResource SubtitleTextBlockStyle}" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                <ItemsControl x:Name="SyncBlockedList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Padding="0,2">
+                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Detail}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- permanent cross-app limits -->
+                        <Expander x:Name="SyncLimitsExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                            <ItemsControl x:Name="SyncLimitsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Padding="0,2">
+                                            <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="{Binding Detail}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Expander>
 
                         <!-- matching -->
                         <Border Style="{StaticResource CardStyle}">
@@ -328,67 +441,35 @@
                                     </StackPanel>
                                 </StackPanel>
                                 <TextBlock x:Name="SyncFound" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <ToggleSwitch x:Name="MatchMeta" Header="Also match tracks with the same title, artist and length (files stored in different places)" Toggled="MatchMeta_Toggled" />
-                                <InfoBar x:Name="SyncExplain" IsOpen="False" IsClosable="False" Severity="Warning" />
-                                <StackPanel x:Name="SuggestPanel" Spacing="6" Visibility="Collapsed">
-                                    <Grid>
-                                        <TextBlock x:Name="SuggestTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                                            <Button Content="Select all" Click="SuggestAll_Click" />
-                                            <Button Content="Select none" Click="SuggestNone_Click" />
-                                            <Button x:Name="PairButton" Content="Pair selected" Style="{ThemeResource AccentButtonStyle}" Click="Pair_Click" />
-                                        </StackPanel>
-                                    </Grid>
-                                    <ListView x:Name="SuggestList" SelectionMode="Multiple" MaxHeight="360">
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate>
-                                                <StackPanel Padding="0,4">
-                                                    <TextBlock Text="{Binding Title}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding Detail}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Expander x:Name="MatchingExpander" Header="Matching options" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                                    <StackPanel Spacing="8">
+                                        <ToggleSwitch x:Name="MatchMeta" Header="Also match tracks with the same title, artist and length (files stored in different places)" Toggled="MatchMeta_Toggled" />
+                                        <InfoBar x:Name="SyncExplain" IsOpen="False" IsClosable="False" Severity="Warning" />
+                                        <StackPanel x:Name="SuggestPanel" Spacing="6" Visibility="Collapsed">
+                                            <Grid>
+                                                <TextBlock x:Name="SuggestTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                                                    <Button Content="Select all" Click="SuggestAll_Click" />
+                                                    <Button Content="Select none" Click="SuggestNone_Click" />
+                                                    <Button x:Name="PairButton" Content="Pair selected" Style="{ThemeResource AccentButtonStyle}" Click="Pair_Click" />
                                                 </StackPanel>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
-                                </StackPanel>
-                                <Expander Header="Examples of tracks only in one app, and notes" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                                    <TextBlock x:Name="SyncSamples" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </Expander>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- first sync -->
-                        <Border x:Name="SyncInitial" Style="{StaticResource CardStyle}" Visibility="Collapsed">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="First sync: which app's cues win?" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock x:Name="InitialText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="rekordbox wins" Style="{ThemeResource AccentButtonStyle}" Click="InitialRb_Click" />
-                                    <Button Content="djay wins" Style="{ThemeResource AccentButtonStyle}" Click="InitialDj_Click" />
-                                    <TextBlock Text="or decide each one on the Conflicts page" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- changes -->
-                        <Border Style="{StaticResource CardStyle}">
-                            <StackPanel Spacing="8">
-                                <Grid>
-                                    <TextBlock x:Name="SyncHeadline" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="ApplyBlocker" Foreground="{ThemeResource SystemFillColorCautionBrush}" VerticalAlignment="Center" />
-                                        <Button x:Name="ApplyButton" Content="Sync" Style="{ThemeResource AccentButtonStyle}" Visibility="Collapsed" Click="Apply_Click" />
+                                            </Grid>
+                                            <ListView x:Name="SuggestList" SelectionMode="Multiple" MaxHeight="360">
+                                                <ListView.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Padding="0,4">
+                                                            <TextBlock Text="{Binding Title}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Detail}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ListView.ItemTemplate>
+                                            </ListView>
+                                        </StackPanel>
+                                        <Expander Header="Examples of tracks only in one app, and notes" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                                            <TextBlock x:Name="SyncSamples" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </Expander>
                                     </StackPanel>
-                                </Grid>
-                                <ItemsControl x:Name="SyncOps">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Padding="0,3">
-                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding Detail}" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                </Expander>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -396,19 +477,48 @@
 
                 <!-- CONFLICTS -->
                 <Grid x:Name="ConflictsPanel" Visibility="Collapsed" Padding="24" RowSpacing="10">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="Conflicts" Style="{ThemeResource TitleTextBlockStyle}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="The same cue or playlist was changed differently in both apps. Choose which version to keep; it is written the next time you sync." />
-                    </StackPanel>
-                    <ListView x:Name="ConflictList" Grid.Row="1" SelectionMode="Single">
-                        <ListView.ItemTemplate>
-                            <DataTemplate><TextBlock Text="{Binding Title}" TextWrapping="Wrap" /></DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
-                        <Button Content="Keep rekordbox" Click="KeepRb_Click" />
-                        <Button Content="Keep djay" Click="KeepDj_Click" />
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="Conflicts" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Cues and playlists that differ between rekordbox and djay Pro. Pick which version to keep; nothing is written until you sync." />
+                        </StackPanel>
+                        <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="RefreshConflicts_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE72C;" FontSize="14" /><TextBlock Text="Compare" /></StackPanel>
+                        </Button>
+                    </Grid>
+                    <InfoBar x:Name="ConflictsLockBar" Grid.Row="1" IsOpen="False" IsClosable="False" Severity="Warning"
+                             Title="Performance Lock is on"
+                             Message="Turn off Performance Lock to compare and save conflict decisions.">
+                        <InfoBar.ActionButton>
+                            <Button Content="Turn off Performance Lock" Click="Unlock_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                    <Grid Grid.Row="2">
+                        <TextBlock x:Name="ConflictEmptyText" Text="No conflicts — nothing needs a decision." Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                        <ListView x:Name="ConflictList" SelectionMode="Single">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Padding="0,6" Spacing="2">
+                                        <TextBlock Text="{Binding Title}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="KeepRbButton" Content="Keep rekordbox" Style="{ThemeResource AccentButtonStyle}" Click="KeepRb_Click" />
+                        <Button x:Name="KeepDjButton" Content="Keep djay Pro" Style="{ThemeResource AccentButtonStyle}" Click="KeepDj_Click" />
+                        <Button x:Name="AllRbButton" Content="All rekordbox" Click="AllRb_Click" />
+                        <Button x:Name="AllDjButton" Content="All djay Pro" Click="AllDj_Click" />
+                        <Button Content="Go to Sync" Click="GoSync_Click" />
                     </StackPanel>
                 </Grid>
 
@@ -432,26 +542,54 @@
 
                 <!-- SETTINGS -->
                 <ScrollViewer x:Name="SettingsPanel" Visibility="Collapsed" Padding="24">
-                    <StackPanel Spacing="10" MaxWidth="760" HorizontalAlignment="Left">
+                    <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Left">
                         <TextBlock Text="Settings" Style="{ThemeResource TitleTextBlockStyle}" />
-                        <ToggleSwitch x:Name="Experimental" Header="Write changes to rekordbox and djay (testing mode)" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="AutoSync" Header="Sync automatically when an app quits" Toggled="Setting_Toggled" />
-                        <ComboBox x:Name="Direction" Header="Direction" SelectionChanged="Direction_Changed" Width="260">
-                            <ComboBoxItem Content="Both ways" Tag="both" />
-                            <ComboBoxItem Content="rekordbox → djay" Tag="rekordbox_to_djay" />
-                            <ComboBoxItem Content="djay → rekordbox" Tag="djay_to_rekordbox" />
-                        </ComboBox>
-                        <ToggleSwitch x:Name="CreateMissing" Header="Create playlists that exist in one app only" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="PerfLock" Header="Performance Lock (no writes or scans while you play)" Toggled="Setting_Toggled" />
-                        <ToggleSwitch x:Name="AtLogin" Header="Start TwoLibrary when I sign in" Toggled="Setting_Toggled" />
-                        <TextBlock Text="Database passphrases (advanced)" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,12,0,0" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="TwoLibrary already knows the standard passphrases. Only fill these in if AlphaTheta changes them." />
-                        <PasswordBox x:Name="RbKey" Header="rekordbox master.db" Width="420" HorizontalAlignment="Left" />
-                        <PasswordBox x:Name="OlKey" Header="USB OneLibrary" Width="420" HorizontalAlignment="Left" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="Save passphrases" Click="SaveKeys_Click" />
-                            <Button Content="Use built-in passphrases" Click="ForgetKeys_Click" />
-                        </StackPanel>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Syncing" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <ToggleSwitch x:Name="AutoSync" Header="Sync automatically when an app quits" Toggled="Setting_Toggled" />
+                                <ToggleSwitch x:Name="PerfLock" Header="Performance Lock (pauses all scans and writes while you play)" Toggled="Setting_Toggled" />
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Text="What to sync, and in which direction, is set on the Sync page. Every write is backed up automatically." />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Libraries" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="rekordbox" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock x:Name="SettingsRbPath" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="560" />
+                                        <Button Content="Change…" Click="ChooseRekordbox_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="djay Pro" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock x:Name="SettingsDjPath" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="560" />
+                                        <Button Content="Change…" Click="ChooseDjay_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="App" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <ToggleSwitch x:Name="AtLogin" Header="Start TwoLibrary when I sign in" Toggled="Setting_Toggled" />
+                            </StackPanel>
+                        </Border>
+                        <Expander Header="Advanced — database passphrases" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                            <StackPanel Spacing="8">
+                                <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Text="TwoLibrary already knows the standard passphrases. Only fill these in if AlphaTheta changes them." />
+                                <PasswordBox x:Name="RbKey" Header="rekordbox master.db" Width="420" HorizontalAlignment="Left" />
+                                <PasswordBox x:Name="OlKey" Header="USB OneLibrary" Width="420" HorizontalAlignment="Left" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Save passphrases" Click="SaveKeys_Click" />
+                                    <Button Content="Use built-in passphrases" Click="ForgetKeys_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

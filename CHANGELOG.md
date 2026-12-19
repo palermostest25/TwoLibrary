@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.5.0
+
+- **djay Pro playlists actually appear in djay Pro.** Writing playlists to djay
+  now maintains all four YapDatabase browser extension structures alongside
+  `database2`: `view_mediaItemPlaylistsView_{page,map}`,
+  `view_mediaItemPlaylistView_{page,map}`,
+  `secondaryIndex_mediaItemPlaylistIndex`, and `relationship_relationship`,
+  and increments `yap2`'s snapshot counter. Previously TwoLibrary only wrote to
+  `database2`, so playlists showed up in TwoLibrary's count but stayed hidden in
+  djay Pro.
+- **Automatic in-place repair for v0.4.x playlists.** Playlists written to
+  djay's `database2` by earlier releases without browser index entries are now
+  detected accurately (excluded from the visible playlist count and flagged as
+  unlisted) and reconnected in place on your next sync without creating
+  duplicates.
+- **Zero-restart settings & live Performance Lock.** Toggling Performance Lock,
+  auto-sync, directions, or library paths applies immediately without
+  restarting. The background agent ticks at 1 second, rebuilds file watchers
+  when library paths change, and reloads automatically when custom Keychain /
+  DPAPI passphrases change. Performance Lock now has a 1-click toggle in the
+  macOS sidebar and Windows status bar, plus a calm banner with a 1-click
+  Resume button instead of error alerts.
+- **Per-domain `Off` direction & conflict-free one-way sync.** Cues & loops and
+  Playlists can each be set to `Both ways`, `rekordbox → djay`,
+  `djay → rekordbox`, or `Off`. One-way directions now always let the chosen
+  source win (including initial sync and concurrent edits) with zero conflicts.
+- **Rekordbox `TrackNo` gap fix.** Rekordbox playlists with gaps in `TrackNo`
+  (normal after deleting tracks in rekordbox) are now writable instead of
+  falsely marked read-only; only duplicate `TrackNo` values stay read-only.
+- **Clearer sync previews and status.** Operation previews and error reports
+  show human-readable track/playlist names instead of internal database IDs.
+  Permanent cross-app limits (like djay memory cues or creating new playlists
+  in rekordbox) are separated into a calm "Not supported by the other app"
+  section and no longer trigger false "Changes pending" status.
+- **macOS & Windows UI overhaul.** Fixed clipped 4-way controls, missing
+  counts, broken menu-bar navigation ("Sync…", "Decide conflicts…", "Convert
+  USB stick…"), busy-spinner flicker, and post-sync stale states. Windows
+  WinUI 3 now has full parity with macOS: separate Cues/Playlists 4-way
+  directions, first-sync controls, Performance Lock quick toggle & banners,
+  djay playlist reconnect callout, simplified Settings, side-by-side Conflicts
+  with batch resolve, and live post-sync refresh.
+
 ## 0.4.3
 
 - Playlists are written to djay libraries that keep their top-level

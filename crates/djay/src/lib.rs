@@ -5,6 +5,7 @@
 //! freely (read-only, never checkpointing) but writes only through
 //! capabilities validated for an exact djay build — currently none.
 
+pub mod index;
 pub mod library;
 pub mod synth;
 pub mod tsaf;

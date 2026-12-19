@@ -113,11 +113,10 @@ pub fn create(sess: &mut Session, dir: &Path) -> Result<()> {
         ],
     )
     .map_err(sq)?;
-    l.add_playlist(
+    twolibrary_djay::synth::seed_browser(
+        &mut l,
         "D-1",
         "Imported",
-        twolibrary_djay::synth::ROOT,
-        1,
         &[("DI-1", "dj0"), ("DI-2", "dj4")],
     )
     .map_err(sq)?;

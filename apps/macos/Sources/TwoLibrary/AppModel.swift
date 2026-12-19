@@ -7,11 +7,21 @@ import ServiceManagement
 /// background queue; results are published on the main actor.
 @MainActor
 final class AppModel: ObservableObject {
+    // Navigation
+    @Published var pane: Pane? = {
+        // TWOLIBRARY_START_PANE=usb opens a specific page (used by the CI UI test).
+        if let want = ProcessInfo.processInfo.environment["TWOLIBRARY_START_PANE"]?.lowercased() {
+            return Pane.allCases.first { $0.rawValue.lowercased().hasPrefix(want) } ?? .home
+        }
+        return .home
+    }()
+
     // Status and settings
     @Published var status = AgentStatus.starting
     @Published var config: Config?
     @Published var errorMessage: String?
-    @Published var busy: String?
+    @Published private(set) var busy: String?
+    private var busyStack: [String] = []
 
     // USB
     @Published var volumes: [UsbVolume] = []
@@ -30,9 +40,11 @@ final class AppModel: ObservableObject {
     @Published var syncResult: SyncApplyReport?
     @Published var backups: [BackupEntry] = []
     @Published var diagnosticsCopied = false
+    @Published var switchingTo: String?
 
     private var agent: UnsafeMutableRawPointer?
     private var observers: [NSObjectProtocol] = []
+    private var lastConfigChange = Date.distantPast
 
     init() {
         startAgent()
@@ -49,11 +61,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var isLocked: Bool { config?.performance_lock == true || status.state == "locked" }
+
     // MARK: plumbing
 
-    private func run<T>(_ label: String, _ work: @escaping () throws -> T) async -> T? {
+    private func pushBusy(_ label: String) {
+        busyStack.append(label)
         busy = label
-        defer { busy = nil }
+    }
+
+    private func popBusy(_ label: String) {
+        if let idx = busyStack.lastIndex(of: label) {
+            busyStack.remove(at: idx)
+        }
+        busy = busyStack.last
+    }
+
+    private func run<T>(_ label: String, _ work: @escaping () throws -> T) async -> T? {
+        pushBusy(label)
+        defer { popBusy(label) }
         do {
             return try await Bridge.run(work)
         } catch {
@@ -63,20 +89,55 @@ final class AppModel: ObservableObject {
     }
 
     func startAgent() {
+        stopAgent()
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        let req = #"{"cmd":"agent","args":{"poll_secs":3}}"#
+        var reqObj: [String: Any] = ["cmd": "agent", "args": ["poll_secs": 1]]
+        var keys: [String: String] = [:]
+        if let k = Keychain.get("rekordbox") { keys["rekordbox"] = k }
+        if let k = Keychain.get("onelibrary") { keys["onelibrary"] = k }
+        reqObj["keys"] = keys
+        let req: String
+        if let data = try? JSONSerialization.data(withJSONObject: reqObj),
+           let text = String(data: data, encoding: .utf8) {
+            req = text
+        } else {
+            req = #"{"cmd":"agent","args":{"poll_secs":1}}"#
+        }
         agent = req.withCString { tl_agent_start($0, { json, ctx in
             guard let json, let ctx else { return }
             let data = Data(String(cString: json).utf8)
             guard let st = try? JSONDecoder().decode(AgentStatus.self, from: data) else { return }
             let model = Unmanaged<AppModel>.fromOpaque(ctx).takeUnretainedValue()
-            Task { @MainActor in model.status = st }
+            Task { @MainActor in
+                if model.config?.performance_lock == true && st.state != "locked"
+                    && Date().timeIntervalSince(model.lastConfigChange) < 2.0 {
+                    return
+                }
+                model.status = st
+            }
         }, ctx) }
     }
 
     func stopAgent() {
         if let a = agent { tl_agent_stop(a) }
         agent = nil
+    }
+
+    /// Restart the background agent after custom passphrases change in Keychain.
+    func restartAgent() {
+        let oldAddr = agent.map { UInt(bitPattern: $0) }
+        agent = nil
+        Task {
+            if let oldAddr {
+                _ = try? await Bridge.run {
+                    if let ptr = UnsafeMutableRawPointer(bitPattern: oldAddr) {
+                        tl_agent_stop(ptr)
+                    }
+                }
+            }
+            startAgent()
+            await refreshStatus()
+        }
     }
 
     // MARK: status and settings
@@ -90,9 +151,29 @@ final class AppModel: ObservableObject {
     }
 
     func setConfig(_ patch: [String: Any], refreshStatus refresh: Bool = true) async {
-        if let c = await run("Saving…", { try Bridge.decode(Config.self, "config_set", patch) }) { config = c }
+        let wasLocked = config?.performance_lock == true
+        if let c = await run("Saving…", { try Bridge.decode(Config.self, "config_set", patch) }) {
+            config = c
+            lastConfigChange = Date()
+            if c.performance_lock {
+                var s = status
+                s.state = "locked"
+                s.message = "Performance Lock is on — pausing scans and writes"
+                status = s
+                return
+            }
+        }
         if let login = patch["start_at_login"] as? Bool { LoginItem.set(login) }
-        if refresh { await refreshStatus() }
+        let unlocked = wasLocked && config?.performance_lock == false
+        if unlocked && (pane == .sync || pane == .conflicts || syncPlan != nil) {
+            await planSync()
+        } else if refresh {
+            await refreshStatus()
+        }
+    }
+
+    func setPerformanceLock(_ on: Bool) async {
+        await setConfig(["performance_lock": on])
     }
 
     func chooseLibrary(_ key: String) {
@@ -106,6 +187,8 @@ final class AppModel: ObservableObject {
             Task {
                 await setConfig([key: url.path])
                 libraries = [:]
+                syncPlan = nil
+                syncResult = nil
             }
         }
     }
@@ -141,8 +224,8 @@ final class AppModel: ObservableObject {
     func dryRun() async {
         guard let path = selectedVolume, let vol = volumes.first(where: { $0.path == path }), vol.has_onelibrary || vol.has_legacy else { return }
         let opts = usbOptions
-        busy = "Reading the stick…"
-        defer { busy = nil }
+        pushBusy("Reading the stick…")
+        defer { popBusy("Reading the stick…") }
         do {
             usbPlan = try await Bridge.run { try Bridge.decode(UsbPlan.self, "usb_plan", ["volume": path, "options": opts]) }
             usbPlanError = nil
@@ -187,8 +270,9 @@ final class AppModel: ObservableObject {
 
     func loadLibrary(_ side: String, force: Bool = false) async {
         if libraries[side] != nil && !force { return }
-        busy = "Reading \(side == "djay" ? "djay" : "rekordbox")…"
-        defer { busy = nil }
+        let label = "Reading \(side == "djay" ? "djay Pro" : "rekordbox")…"
+        pushBusy(label)
+        defer { popBusy(label) }
         do {
             libraries[side] = try await Bridge.run { try Bridge.decode(LibraryData.self, "library_browse", ["side": side]) }
             libraryErrors[side] = nil
@@ -209,6 +293,13 @@ final class AppModel: ObservableObject {
     // MARK: sync
 
     func planSync(keepResult: Bool = false) async {
+        if config?.performance_lock == true {
+            var s = status
+            s.state = "locked"
+            s.message = "Performance Lock is on — pausing scans and writes"
+            status = s
+            return
+        }
         if !keepResult { syncResult = nil }
         syncPlan = await run("Comparing rekordbox and djay…", { try Bridge.decode(SidePlanResult.self, "sync_plan") })
         if let p = syncPlan { reflect(p) }
@@ -260,22 +351,52 @@ final class AppModel: ObservableObject {
     /// so Home and the Sync and Conflicts pages never disagree.
     private func reflect(_ p: SidePlanResult) {
         var s = status
-        let changes = p.ops_view.count
+        if let rb = p.rekordbox_running { s.rekordbox_running = rb }
+        if let dj = p.djay_running { s.djay_running = dj }
+        if p.performance_lock == true || config?.performance_lock == true {
+            s.state = "locked"
+            s.message = "Performance Lock is on — pausing scans and writes"
+            status = s
+            return
+        }
+        let ops = p.ops_view
+        let repairs = ops.filter(\.isRepair).count
+        let actionableBlocked = p.plan.blocked.filter { !$0.isPermanentLimit }
         s.conflicts = p.plan.conflicts.count
-        s.pending_changes = changes + p.plan.blocked.count + p.plan.held.count
+        s.pending_changes = ops.count
         s.last_plan = p.plan.plan_id
         if !p.plan.conflicts.isEmpty {
             s.state = "conflict"
-            s.message = "\(p.plan.conflicts.count) conflicts need a decision"
-        } else if changes > 0 {
+            let n = p.plan.conflicts.count
+            s.message = "\(n) \(n == 1 ? "conflict needs" : "conflicts need") your decision"
+        } else if !ops.isEmpty {
             s.state = "pending"
-            s.message = "\(changes) changes ready to write when the target app is closed"
-        } else if (s.pending_changes ?? 0) > 0 {
-            s.state = "pending"
-            s.message = "\(s.pending_changes ?? 0) changes are waiting for validated write support"
+            let needsRb = ops.contains { $0.target == "rekordbox" } && s.rekordbox_running == true
+            let needsDj = ops.contains { $0.target == "djay" } && s.djay_running == true
+            if repairs == ops.count {
+                let word = repairs == 1 ? "playlist" : "playlists"
+                s.message = needsDj
+                    ? "\(repairs) \(word) ready to reconnect in djay Pro — quit djay Pro first"
+                    : "\(repairs) \(word) ready to reconnect in djay Pro"
+            } else if needsRb && needsDj {
+                s.message = "\(ops.count) changes ready — quit rekordbox and djay Pro to sync"
+            } else if needsDj {
+                s.message = "\(ops.count) changes ready — quit djay Pro to sync"
+            } else if needsRb {
+                s.message = "\(ops.count) changes ready — quit rekordbox to sync"
+            } else {
+                s.message = "\(ops.count) \(ops.count == 1 ? "change" : "changes") ready to sync"
+            }
+        } else if let prob = p.scan.djay.index_problem {
+            s.state = "blocked"
+            s.message = prob
+        } else if !actionableBlocked.isEmpty {
+            s.state = "blocked"
+            let n = actionableBlocked.count
+            s.message = "\(n) \(n == 1 ? "item" : "items") could not be planned — open Sync for details"
         } else {
             s.state = "ready"
-            s.message = "libraries are in step"
+            s.message = "Libraries are in sync"
         }
         status = s
     }
@@ -304,38 +425,66 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func resetDecisions() async {
+        if await run("Resetting saved decisions…", { try Bridge.call("reset_decisions") }) != nil {
+            await planSync()
+        }
+    }
+
     func applySync() async {
         guard let p = syncPlan else { return }
         let id = p.plan.plan_id
-        if let r = await run("Writing changes (with backup)…", { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }) {
+        let label = "Writing changes (with backup)…"
+        pushBusy(label)
+        defer { popBusy(label) }
+        do {
+            let r = try await Bridge.run { try Bridge.decode(SyncApplyReport.self, "sync_apply", ["plan_id": id]) }
             syncResult = r
             libraries = [:]
-            // Compare again so the page shows the libraries as they are now,
-            // keeping the result of this sync on screen.
+            // Re-compare once (also refreshes status & Open/Closed badges without double-scanning).
             await planSync(keepResult: true)
-            await refreshStatus()
             await refreshBackups()
+        } catch {
+            let msg = error.localizedDescription
+            errorMessage = msg
+            // If the libraries changed while the user was reviewing, refresh the preview automatically.
+            if msg.contains("changed after this preview") || msg.contains("Quit ") {
+                await planSync()
+            }
         }
     }
 
     /// Keep one app's version of a cue or playlist changed in both apps.
     /// Nothing is written until the next sync.
-    func resolve(_ id: String, keep: String) async {
+    @discardableResult
+    func resolve(_ id: String, keep: String) async -> Bool {
         await resolve([id: keep])
     }
 
     /// Apply many choices at once (conflict id -> "rekordbox" or "djay"),
     /// then compare again so the chosen versions show up as changes.
-    func resolve(_ choices: [String: String]) async {
-        guard !choices.isEmpty else { return }
+    @discardableResult
+    func resolve(_ choices: [String: String]) async -> Bool {
+        guard !choices.isEmpty else { return true }
         let list = choices.map { ["conflict_id": $0.key, "keep": $0.value] }
         if await run("Saving \(choices.count) decisions…", { try Bridge.call("resolve_conflicts", ["choices": list]) }) != nil {
             await planSync()
+            return true
         }
+        return false
     }
 
     func switchTo(_ side: String) {
-        Task { _ = await run("Waiting for the other app to quit…", { try Bridge.call("switch", ["to": side, "timeout_secs": 900, "launch": true]) }) }
+        switchingTo = side
+        Task {
+            defer { switchingTo = nil }
+            let target = side == "djay" ? "djay Pro" : "rekordbox"
+            _ = await run("Switching to \(target)…", { try Bridge.call("switch", ["to": side, "timeout_secs": 900, "launch": true]) })
+            await refreshStatus()
+            if pane == .sync || syncPlan != nil {
+                await planSync()
+            }
+        }
     }
 
     // MARK: backups
@@ -349,6 +498,7 @@ final class AppModel: ObservableObject {
         let dir = b.dir
         if await run("Restoring backup…", { try Bridge.call("backup_restore", ["side": side, "dir": dir]) }) != nil {
             libraries = [:]
+            syncPlan = nil
             await refreshBackups()
             await refreshStatus()
         }

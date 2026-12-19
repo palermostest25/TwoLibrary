@@ -54,22 +54,32 @@ public static class Bridge
     public static Task<T?> CallAsync<T>(string cmd, JsonObject? args = null) => Task.Run(() => Call(cmd, args).As<T>());
 
     private static StatusCallback? _keepAlive;
+    private static Action<JsonNode>? _onStatus;
     private static IntPtr _agent;
 
     public static void StartAgent(Action<JsonNode> onStatus)
     {
+        StopAgent();
+        _onStatus = onStatus;
         _keepAlive = (json, _) =>
         {
             var s = Marshal.PtrToStringUTF8(json);
             if (s != null && JsonNode.Parse(s) is JsonNode n) onStatus(n);
         };
-        _agent = tl_agent_start(Z("{\"cmd\":\"agent\",\"args\":{\"poll_secs\":3},\"keys\":" + Secrets.KeysObject().ToJsonString() + "}"), _keepAlive, IntPtr.Zero);
+        _agent = tl_agent_start(Z("{\"cmd\":\"agent\",\"args\":{\"poll_secs\":1},\"keys\":" + Secrets.KeysObject().ToJsonString() + "}"), _keepAlive, IntPtr.Zero);
     }
 
     public static void StopAgent()
     {
         if (_agent != IntPtr.Zero) { tl_agent_stop(_agent); _agent = IntPtr.Zero; }
     }
+
+    public static Task RestartAgentAsync() => Task.Run(() =>
+    {
+        var cb = _onStatus;
+        StopAgent();
+        if (cb != null) StartAgent(cb);
+    });
 }
 
 /// <summary>SQLCipher passphrases, protected with DPAPI for the current user.

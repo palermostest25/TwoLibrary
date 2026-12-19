@@ -112,14 +112,55 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
                 .ops
                 .iter()
                 .map(|o| {
-                    let domain = match o.action {
-                        twolibrary_core::plan::Action::UpdateCues { .. } => "cues",
-                        _ => "playlists",
+                    let (domain, kind) = match o.action {
+                        twolibrary_core::plan::Action::UpdateCues { .. } => ("cues", "cues"),
+                        twolibrary_core::plan::Action::CreatePlaylist { .. } => {
+                            ("playlists", "create")
+                        }
+                        twolibrary_core::plan::Action::RepairPlaylist { .. } => {
+                            ("playlists", "repair")
+                        }
+                        twolibrary_core::plan::Action::SetPlaylistEntries { .. } => {
+                            ("playlists", "update")
+                        }
+                        twolibrary_core::plan::Action::RenamePlaylist { .. } => {
+                            ("playlists", "rename")
+                        }
+                        twolibrary_core::plan::Action::MovePlaylist { .. } => ("playlists", "move"),
+                        twolibrary_core::plan::Action::DeletePlaylist { .. } => {
+                            ("playlists", "delete")
+                        }
                     };
-                    json!({"op_id": o.op_id, "target": o.target, "summary": o.action.summary(), "reason": o.reason, "domain": domain})
+                    json!({
+                        "op_id": o.op_id,
+                        "target": o.target,
+                        "summary": o.display_summary(),
+                        "reason": o.reason,
+                        "domain": domain,
+                        "kind": kind,
+                        "repair": kind == "repair",
+                    })
                 })
                 .collect();
-            json!({"plan": p, "scan": rep, "ops_view": ops_view, "first_sync": first_sync, "direction": sess.config.direction})
+            let permanent_limits = p
+                .blocked
+                .iter()
+                .filter(|b| switch::is_permanent_limit(b))
+                .count();
+            let rb_running = sess.probe.is_running(appsync::dj_app(Side::Rekordbox)).ok();
+            let dj_running = sess.probe.is_running(appsync::dj_app(Side::Djay)).ok();
+            json!({
+                "plan": p,
+                "scan": rep,
+                "ops_view": ops_view,
+                "first_sync": first_sync,
+                "direction": sess.config.direction,
+                "playlist_direction": sess.config.playlist_direction(),
+                "rekordbox_running": rb_running,
+                "djay_running": dj_running,
+                "performance_lock": sess.config.performance_lock,
+                "permanent_limits": permanent_limits,
+            })
         }
         "sync_apply" => {
             serde_json::to_value(appsync::apply(&mut session(&r)?, &s(a, "plan_id")?)?)?
@@ -159,6 +200,12 @@ fn dispatch(r: Request) -> Result<Value, AppError> {
             }
             appsync::resolve_conflicts(&mut session(&r)?, &choices)?;
             json!({"resolved": choices.len()})
+        }
+        "reset_decisions" => {
+            let sess = session(&r)?;
+            let empty: std::collections::BTreeMap<String, Side> = Default::default();
+            sess.store.set_setting("initial_decisions", &empty)?;
+            json!({"reset": true})
         }
         "switch" => {
             let secs = a
@@ -495,5 +542,53 @@ mod tests {
             tl_free(null);
         }
         assert_eq!(tl_abi_version(), 1);
+    }
+
+    #[test]
+    fn sync_plan_fields_direction_off_and_reset_decisions() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        {
+            let mut sess = Session::open(Paths::new(data.clone())).unwrap();
+            twolibrary_app::demo::create(&mut sess, &d.path().join("demo")).unwrap();
+        }
+        let req = json!({
+            "cmd": "sync_plan",
+            "data_dir": data,
+            "args": {},
+        });
+        let v: Value = serde_json::from_str(&call_json(&req.to_string())).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let res = &v["result"];
+        assert!(res["playlist_direction"].is_string());
+        assert!(res["performance_lock"].is_boolean());
+        let ops = res["ops_view"].as_array().unwrap();
+        assert!(!ops.is_empty(), "{res}");
+        assert!(ops[0]["kind"].is_string());
+        assert!(ops[0]["repair"].is_boolean());
+        assert!(ops
+            .iter()
+            .any(|o| o["summary"].as_str().unwrap_or("").contains("Warm Up")));
+
+        // Turn both cues and playlists Off via config_set -> sync_plan yields 0 ops.
+        let off = json!({
+            "cmd": "config_set",
+            "data_dir": data,
+            "args": {"direction": "off", "playlist_direction": "off"},
+        });
+        let v: Value = serde_json::from_str(&call_json(&off.to_string())).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let v: Value = serde_json::from_str(&call_json(&req.to_string())).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(v["result"]["ops_view"].as_array().unwrap().is_empty());
+
+        // reset_decisions succeeds cleanly.
+        let reset = json!({
+            "cmd": "reset_decisions",
+            "data_dir": data,
+            "args": {},
+        });
+        let v: Value = serde_json::from_str(&call_json(&reset.to_string())).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
     }
 }

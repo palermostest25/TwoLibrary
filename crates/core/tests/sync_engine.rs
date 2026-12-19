@@ -185,6 +185,13 @@ impl World {
                         .unwrap()
                         .parent_native_id = desired_parent.clone();
                 }
+                Action::RepairPlaylist {
+                    playlist_native_id, ..
+                } => {
+                    if let Some(idx) = &mut snap.playlist_index {
+                        idx.unlisted.remove(playlist_native_id);
+                    }
+                }
             }
         }
         self.baseline = advance_baseline(
@@ -721,4 +728,94 @@ fn playlists_not_created_when_turned_off_are_listed() {
             .any(|b| b.reason.contains("turned off in Settings")),
         "{p:#?}"
     );
+}
+
+#[test]
+fn direction_off_skips_domain_completely() {
+    let mut w = World::new(2);
+    w.rb.cues.insert("r0".into(), vec![hot(0, 1000)]);
+    w.dj.cues.insert("d0".into(), vec![hot(0, 9000)]);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Club", &["r0"]));
+    w.dj.playlists.insert("Q0".into(), pl("Q0", "Other", &[]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+
+    // Cues off, playlists rekordbox -> djay: no cue ops/conflicts, playlist created.
+    let opts = SyncOptions {
+        direction: Direction::Off,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts);
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    assert_eq!(p.ops.len(), 1, "{p:#?}");
+    assert!(matches!(
+        &p.ops[0].action,
+        Action::CreatePlaylist { name, .. } if name == "Club"
+    ));
+
+    // Playlists off, cues rekordbox -> djay: cue synced, no playlist ops/blocked.
+    let opts = SyncOptions {
+        direction: Direction::RekordboxToDjay,
+        playlist_direction: Some(Direction::Off),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts);
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    assert_eq!(p.ops.len(), 1, "{p:#?}");
+    assert!(matches!(&p.ops[0].action, Action::UpdateCues { .. }));
+    assert!(p.blocked.is_empty(), "{p:#?}");
+}
+
+#[test]
+fn one_way_sync_never_creates_conflicts_even_after_concurrent_edits() {
+    let mut w = World::new(3);
+    w.rb.tracks.get_mut("r0").unwrap().title = Some("Track 0".into());
+    w.rb.cues.insert("r0".into(), vec![hot(0, 1000)]);
+    w.dj.cues.insert("d0".into(), vec![hot(0, 1000)]);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Friday", &["r0"]));
+    w.dj.playlists
+        .insert("Q1".into(), pl("Q1", "Friday", &["d0"]));
+    w.playlists = pair_playlists(&w.rb, &w.dj, &[]).0;
+    let init = w.plan(all_caps(), SyncOptions::default());
+    w.apply_and_advance(&init);
+
+    // Edit both sides concurrently after baseline.
+    w.rb.cues.insert("r0".into(), vec![hot(0, 2000)]);
+    w.dj.cues.insert("d0".into(), vec![hot(0, 8000)]);
+    w.rb.playlists
+        .insert("P1".into(), pl("P1", "Friday", &["r0", "r1"]));
+    w.dj.playlists
+        .insert("Q1".into(), pl("Q1", "Friday", &["d0", "d2"]));
+
+    // One-way rekordbox -> djay: 0 conflicts, rekordbox wins on both cues and playlists.
+    let opts = SyncOptions {
+        direction: Direction::RekordboxToDjay,
+        playlist_direction: Some(Direction::RekordboxToDjay),
+        create_missing_playlists: true,
+        ..Default::default()
+    };
+    let p = w.plan(all_caps(), opts.clone());
+    assert!(p.conflicts.is_empty(), "{p:#?}");
+    assert_eq!(p.ops.len(), 2, "{p:#?}");
+    assert!(p.ops.iter().all(|o| o.target == Side::Djay));
+    assert!(
+        p.ops
+            .iter()
+            .any(|o| o.display_summary().contains("Track 0")),
+        "human-readable cue op label: {:#?}",
+        p.ops
+    );
+    assert!(
+        p.ops.iter().any(|o| o.display_summary().contains("Friday")),
+        "human-readable playlist op label: {:#?}",
+        p.ops
+    );
+    w.apply_and_advance(&p);
+    assert_eq!(w.dj.cues["d0"][0].start_us, 2_000_000);
+    assert_eq!(entries(&w.dj.playlists["Q1"]), ["d0", "d1"]);
+    assert!(w.plan(all_caps(), opts).is_noop());
 }

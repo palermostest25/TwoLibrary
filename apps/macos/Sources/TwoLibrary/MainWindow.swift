@@ -3,20 +3,20 @@ import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable, Hashable {
     case home = "Home"
-    case usb = "USB Converter"
-    case libraries = "Libraries"
     case sync = "Sync"
     case conflicts = "Conflicts"
+    case libraries = "Libraries"
+    case usb = "USB Converter"
     case backups = "Backups"
     case settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .home: return "house"
-        case .usb: return "externaldrive"
-        case .libraries: return "music.note.list"
         case .sync: return "arrow.triangle.2.circlepath"
         case .conflicts: return "exclamationmark.triangle"
+        case .libraries: return "music.note.list"
+        case .usb: return "externaldrive"
         case .backups: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
         }
@@ -25,17 +25,10 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
 
 struct MainWindow: View {
     @EnvironmentObject var model: AppModel
-    @State private var pane: Pane? = {
-        // TWOLIBRARY_START_PANE=usb opens a specific page (used by the CI UI test).
-        if let want = ProcessInfo.processInfo.environment["TWOLIBRARY_START_PANE"]?.lowercased() {
-            return Pane.allCases.first { $0.rawValue.lowercased().hasPrefix(want) } ?? .home
-        }
-        return .home
-    }()
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $pane) {
+            List(selection: $model.pane) {
                 ForEach(Pane.allCases) { p in
                     NavigationLink(value: p) {
                         Label(p.rawValue, systemImage: p.symbol)
@@ -43,31 +36,50 @@ struct MainWindow: View {
                     }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 195)
             .safeAreaInset(edge: .bottom) {
-                if let b = model.busy {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let b = model.busy {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
                     }
-                    .padding(8)
+                    Divider()
+                    HStack(spacing: 6) {
+                        Label("Performance Lock", systemImage: model.isLocked ? "lock.fill" : "lock.open")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(model.isLocked ? Color.orange : Color.secondary)
+                        Spacer(minLength: 4)
+                        Toggle("", isOn: Binding(
+                            get: { model.config?.performance_lock ?? false },
+                            set: { v in Task { await model.setPerformanceLock(v) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                    .help("Pause all background scans and writes while you play")
                 }
             }
         } detail: {
             Group {
-                switch pane ?? .home {
-                case .home: HomeView(pane: $pane)
-                case .usb: USBConverterView()
+                switch model.pane ?? .home {
+                case .home: HomeView()
+                case .sync: SyncView()
+                case .conflicts: ConflictsView()
                 case .libraries: LibrariesView()
-                case .sync: SyncView(pane: $pane)
-                case .conflicts: ConflictsView(pane: $pane)
+                case .usb: USBConverterView()
                 case .backups: BackupsView()
                 case .settings: SettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .pageBackground()
-            .navigationTitle((pane ?? .home).rawValue)
+            .navigationTitle((model.pane ?? .home).rawValue)
         }
         .frame(minWidth: 960, minHeight: 640)
         .alert("TwoLibrary", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
@@ -96,9 +108,34 @@ struct Card<Content: View>: View {
     }
 }
 
+/// Shown calmly on Sync / Conflicts whenever Performance Lock is active.
+struct PerformanceLockBanner: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "lock.circle.fill")
+                .font(.system(size: 28))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Performance Lock is on").font(.headline)
+                Text("Background scans and all library writes are paused while you play. Turn it off when you’re ready to sync.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Turn off Performance Lock") {
+                Task { await model.setPerformanceLock(false) }
+            }
+            .primaryAction(large: false)
+            .disabled(model.busy != nil)
+        }
+        .padding(16)
+        .glassPanel(cornerRadius: 18, tint: .orange)
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject var model: AppModel
-    @Binding var pane: Pane?
 
     var body: some View {
         ScrollView {
@@ -114,19 +151,24 @@ struct HomeView: View {
                         Text(model.status.message).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if model.status.state == "conflict" {
-                        Button { pane = .sync } label: {
+                    if model.isLocked {
+                        Button { Task { await model.setPerformanceLock(false) } } label: {
+                            Label("Resume syncing", systemImage: "lock.open")
+                        }
+                        .primaryAction()
+                    } else if model.status.state == "conflict" {
+                        Button { model.pane = .sync } label: {
                             Label("Open Sync", systemImage: "arrow.triangle.2.circlepath")
                         }
                         .secondaryAction()
                         .controlSize(.large)
-                        Button { pane = .conflicts } label: {
+                        Button { model.pane = .conflicts } label: {
                             Label("Decide…", systemImage: "exclamationmark.triangle")
                         }
                         .primaryAction()
                     } else {
-                        Button { pane = .sync } label: {
-                            Label("Sync rekordbox ⇄ djay", systemImage: "arrow.triangle.2.circlepath")
+                        Button { model.pane = .sync } label: {
+                            Label(model.status.state == "pending" ? "Review & Sync…" : "Sync rekordbox ⇄ djay", systemImage: "arrow.triangle.2.circlepath")
                         }
                         .primaryAction()
                     }
@@ -157,7 +199,7 @@ struct HomeView: View {
                                 Spacer()
                                 if v.has_onelibrary {
                                     Button(v.converted ? "Open" : "Convert…") {
-                                        pane = .usb
+                                        model.pane = .usb
                                         Task { await model.select(volume: v.path) }
                                     }
                                     .secondaryAction()
@@ -169,9 +211,11 @@ struct HomeView: View {
                 HStack(spacing: 12) {
                     Button { model.switchTo("rekordbox") } label: { Label("Switch to rekordbox", systemImage: "arrow.right.circle") }
                         .secondaryAction()
-                        .help("Waits for djay to quit, syncs, then opens rekordbox")
+                        .disabled(model.switchingTo != nil)
+                        .help("Waits for djay Pro to quit, syncs, then opens rekordbox")
                     Button { model.switchTo("djay") } label: { Label("Switch to djay Pro", systemImage: "arrow.right.circle") }
                         .secondaryAction()
+                        .disabled(model.switchingTo != nil)
                         .help("Waits for rekordbox to quit, syncs, then opens djay Pro")
                 }
             }

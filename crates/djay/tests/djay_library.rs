@@ -29,6 +29,7 @@ fn op(action: Action, requires: Vec<Capability>) -> Op {
         action,
         depends_on: vec![],
         reason: "test".into(),
+        label: String::new(),
     }
 }
 
@@ -647,5 +648,501 @@ fn top_level_playlists_without_a_parent_field() {
     assert!(
         !after.facts.raw_parent.contains_key(&id),
         "no parent field, like the others"
+    );
+}
+
+fn indexed_library() -> (tempfile::TempDir, std::path::PathBuf) {
+    use twolibrary_djay::synth::{seed_browser, SynthLibrary};
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("MediaLibrary.db");
+    let mut l = SynthLibrary::create(&db).unwrap();
+    l.conn
+        .execute(
+            "UPDATE yap2 SET data = 10 WHERE extension = '' AND key = 'snapshot'",
+            [],
+        )
+        .unwrap();
+    for (i, key) in ["a1", "b2", "c3"].iter().enumerate() {
+        let url = format!("file:///Users/test/Music/tone%20{}.wav", i + 1);
+        l.add_track(
+            key,
+            &format!("Tone {}", i + 1),
+            "Tone Generator",
+            60.0,
+            &url,
+        )
+        .unwrap();
+    }
+    seed_browser(&mut l, "P-orig", "Playlist 1", &[("i1", "a1")]).unwrap();
+    drop(l);
+    (d, db)
+}
+
+fn read_view_rowids(conn: &rusqlite::Connection, view: &str, group: &str) -> Vec<i64> {
+    struct PageRow {
+        key: String,
+        prev: Option<String>,
+        cnt: i64,
+        data: Option<Vec<u8>>,
+    }
+    let mut stmt = conn
+        .prepare(&format!(
+            r#"SELECT pageKey, prevPageKey, count, data FROM {view}_page WHERE "group" = ?1"#
+        ))
+        .unwrap();
+    let rows: Vec<PageRow> = stmt
+        .query_map([group], |r| {
+            Ok(PageRow {
+                key: r.get(0)?,
+                prev: r.get(1)?,
+                cnt: r.get(2)?,
+                data: r.get(3)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    if rows.is_empty() {
+        return vec![];
+    }
+    let mut by_prev: std::collections::BTreeMap<Option<String>, PageRow> = Default::default();
+    for row in rows {
+        let p = row.prev.clone().filter(|s| !s.is_empty());
+        assert!(
+            by_prev.insert(p, row).is_none(),
+            "duplicate prevPageKey in {view}/{group}"
+        );
+    }
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut visited = 0usize;
+    while let Some(row) = by_prev.get(&cur) {
+        visited += 1;
+        let bytes = row.data.as_deref().unwrap_or(&[]);
+        assert_eq!(bytes.len(), (row.cnt as usize) * 8);
+        for chunk in bytes.chunks_exact(8) {
+            let rid = i64::from_le_bytes(chunk.try_into().unwrap());
+            let mapped: String = conn
+                .query_row(
+                    &format!("SELECT pageKey FROM {view}_map WHERE rowid = ?1"),
+                    [rid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(&mapped, &row.key, "map mismatch for rowid {rid}");
+            out.push(rid);
+        }
+        cur = Some(row.key.clone());
+    }
+    assert_eq!(visited, by_prev.len(), "broken prevPageKey chain");
+    out
+}
+
+#[test]
+fn browser_index_create_update_rename_delete_and_yap2_snapshot() {
+    let (d, db) = indexed_library();
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+
+    // Create one populated playlist and one empty playlist.
+    let c1 = uuid::Uuid::from_u128(101);
+    let c2 = uuid::Uuid::from_u128(102);
+    let res = apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[
+            op(
+                Action::CreatePlaylist {
+                    canonical: c1,
+                    parent_native_id: None,
+                    name: "Club Set".into(),
+                    kind: PlaylistKind::Static,
+                    entries: vec!["a1".into(), "b2".into(), "a1".into()],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+            op(
+                Action::CreatePlaylist {
+                    canonical: c2,
+                    parent_native_id: None,
+                    name: "Empty Set".into(),
+                    kind: PlaylistKind::Static,
+                    entries: vec![],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+        ],
+    )
+    .unwrap();
+    let id1 = res.created[&c1].clone();
+    let id2 = res.created[&c2].clone();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none(), "{:?}", idx.problem);
+    assert!(idx.unlisted.is_empty(), "{:?}", idx.unlisted);
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(after.snapshot.listed(&id1));
+    assert!(after.snapshot.listed(&id2));
+
+    // Verify SQLite browser tables directly.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let snap_n: i64 = conn
+            .query_row(
+                "SELECT data FROM yap2 WHERE extension='' AND key='snapshot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snap_n, 11, "yap2 snapshot incremented");
+        let root_rids = read_view_rowids(
+            &conn,
+            "view_mediaItemPlaylistsView",
+            twolibrary_djay::index::ROOT,
+        );
+        assert_eq!(root_rids.len(), 3);
+        let item_rids = read_view_rowids(&conn, "view_mediaItemPlaylistView", &id1);
+        assert_eq!(item_rids.len(), 3);
+        let empty_rids = read_view_rowids(&conn, "view_mediaItemPlaylistView", &id2);
+        assert!(empty_rids.is_empty());
+        let pl1_rid: i64 = conn
+            .query_row(
+                "SELECT rowid FROM database2 WHERE collection='mediaItemPlaylists' AND key=?1",
+                [&id1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sec_name: String = conn
+            .query_row(
+                "SELECT name FROM secondaryIndex_mediaItemPlaylistIndex WHERE rowid=?1",
+                [pl1_rid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sec_name, "Club Set");
+        let edge_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM relationship_relationship WHERE name='mediaItemPlaylistItem' AND src=?1",
+                [pl1_rid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(edge_count, 3);
+    }
+
+    // Rename + clear entries on id1, delete id2.
+    apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[
+            op(
+                Action::RenamePlaylist {
+                    playlist_native_id: id1.clone(),
+                    canonical: c1,
+                    expected: "Club Set".into(),
+                    desired: "Peak Hour".into(),
+                },
+                vec![Capability::RenamePlaylist],
+            ),
+            op(
+                Action::SetPlaylistEntries {
+                    playlist_native_id: id1.clone(),
+                    canonical: c1,
+                    expected: vec!["a1".into(), "b2".into(), "a1".into()],
+                    desired: vec![],
+                },
+                vec![Capability::WritePlaylistEntries],
+            ),
+            op(
+                Action::DeletePlaylist {
+                    playlist_native_id: id2.clone(),
+                    canonical: c2,
+                    expected_name: "Empty Set".into(),
+                    expected_entries: vec![],
+                },
+                vec![Capability::DeletePlaylist],
+            ),
+        ],
+    )
+    .unwrap();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    assert_eq!(after.snapshot.playlists[&id1].name, "Peak Hour");
+    assert!(after.snapshot.playlists[&id1].entries.is_empty());
+    assert!(!after.snapshot.playlists.contains_key(&id2));
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.unlisted.is_empty() && idx.inconsistent.is_empty());
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        read_view_rowids(
+            &conn,
+            "view_mediaItemPlaylistsView",
+            twolibrary_djay::index::ROOT
+        )
+        .len(),
+        2
+    );
+    assert!(read_view_rowids(&conn, "view_mediaItemPlaylistView", &id1).is_empty());
+    let pl1_rid: i64 = conn
+        .query_row(
+            "SELECT rowid FROM database2 WHERE collection='mediaItemPlaylists' AND key=?1",
+            [&id1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sec_name: String = conn
+        .query_row(
+            "SELECT name FROM secondaryIndex_mediaItemPlaylistIndex WHERE rowid=?1",
+            [pl1_rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sec_name, "Peak Hour");
+}
+
+#[test]
+fn browser_index_handles_multipage_views_over_fifty_items() {
+    let (d, db) = indexed_library();
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+
+    // 65 playlists (>50 per YapDatabase page) and one playlist with 65 entries.
+    let big_entries: Vec<String> = (0..65)
+        .map(|i| {
+            match i % 3 {
+                0 => "a1",
+                1 => "b2",
+                _ => "c3",
+            }
+            .to_string()
+        })
+        .collect();
+    let mut ops = Vec::new();
+    for i in 0..65u128 {
+        ops.push(op(
+            Action::CreatePlaylist {
+                canonical: uuid::Uuid::from_u128(1000 + i),
+                parent_native_id: None,
+                name: format!("List {i:02}"),
+                kind: PlaylistKind::Static,
+                entries: if i == 0 {
+                    big_entries.clone()
+                } else {
+                    vec!["a1".into()]
+                },
+            },
+            vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+        ));
+    }
+    let res = apply_ops(&setup(d.path(), &db, &probe, &caps), &ops).unwrap();
+    let big_id = &res.created[&uuid::Uuid::from_u128(1000)];
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none(), "{:?}", idx.problem);
+    assert!(idx.unlisted.is_empty());
+    assert!(idx.inconsistent.is_empty());
+    assert_eq!(after.snapshot.playlists.len(), 66);
+    assert_eq!(after.snapshot.playlists[big_id].entries.len(), 65);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let root_pages: i64 = conn
+        .query_row(
+            r#"SELECT COUNT(*) FROM view_mediaItemPlaylistsView_page WHERE "group"=?1"#,
+            [twolibrary_djay::index::ROOT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(root_pages >= 2, "expected multiple root pages");
+    assert_eq!(
+        read_view_rowids(
+            &conn,
+            "view_mediaItemPlaylistsView",
+            twolibrary_djay::index::ROOT
+        )
+        .len(),
+        66
+    );
+    let item_pages: i64 = conn
+        .query_row(
+            r#"SELECT COUNT(*) FROM view_mediaItemPlaylistView_page WHERE "group"=?1"#,
+            [big_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(item_pages >= 2, "expected multiple item pages");
+    assert_eq!(
+        read_view_rowids(&conn, "view_mediaItemPlaylistView", big_id).len(),
+        65
+    );
+}
+
+#[test]
+fn browser_index_tolerates_quirks_and_repairs_unlisted_playlists() {
+    use twolibrary_djay::library::{PLAYLISTS, PLAYLIST_ITEMS};
+    use twolibrary_djay::synth::obj;
+    use twolibrary_djay::tsaf::Value;
+
+    let (d, db) = indexed_library();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        // Quirk 1: empty-string prevPageKey instead of NULL.
+        conn.execute(
+            "UPDATE view_mediaItemPlaylistsView_page SET prevPageKey = '' WHERE prevPageKey IS NULL",
+            [],
+        )
+        .unwrap();
+        // Quirk 2: extra nullable column in secondaryIndex_mediaItemPlaylistIndex.
+        conn.execute(
+            "ALTER TABLE secondaryIndex_mediaItemPlaylistIndex ADD COLUMN extra TEXT",
+            [],
+        )
+        .unwrap();
+        // Quirk 3: non-playlist system rowid present in root view page.
+        let sys_rid: i64 = conn
+            .query_row(
+                "SELECT rowid FROM database2 WHERE collection='mediaItemTitleIDs' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            r#"INSERT INTO view_mediaItemPlaylistsView_page(pageKey, "group", prevPageKey, count, data) VALUES ('sys-page', 'system-group', '', 1, ?1)"#,
+            [sys_rid.to_le_bytes()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO view_mediaItemPlaylistsView_map(rowid, pageKey) VALUES (?1, 'sys-page')",
+            [sys_rid],
+        )
+        .unwrap();
+
+        // Simulate two playlists written by v0.4.3 directly into database2 without index rows:
+        // one with parentUUID = ROOT + extra TSAF metadata, and one missing parentUUID.
+        let enc = |root| {
+            twolibrary_djay::tsaf::encode(&twolibrary_djay::tsaf::Document {
+                version: (3, 3),
+                root,
+            })
+            .unwrap()
+        };
+        let item_a = obj(
+            "ADCMediaItemPlaylistItem",
+            vec![
+                ("uuid", Value::Str("unlisted-item-1".into())),
+                ("playlistUUID", Value::Str("U-1".into())),
+                ("mediaItemUUID", Value::Str("b2".into())),
+            ],
+        );
+        conn.execute(
+            "INSERT INTO database2(collection, key, data, metadata) VALUES (?1, ?2, ?3, X'')",
+            rusqlite::params![PLAYLIST_ITEMS, "unlisted-item-1", enc(item_a)],
+        )
+        .unwrap();
+        let p_with_parent = obj(
+            "ADCMediaItemPlaylist",
+            vec![
+                ("uuid", Value::Str("U-1".into())),
+                ("name", Value::Str("Unlisted With Extra".into())),
+                (
+                    "parentUUID",
+                    Value::Str(twolibrary_djay::index::ROOT.into()),
+                ),
+                ("type", Value::int(1)),
+                ("modificationDate", Value::f32(1_700_000_000.0)),
+                (
+                    "itemUUIDs",
+                    Value::Array {
+                        tag: 0x0c,
+                        items: vec![Value::Str("unlisted-item-1".into())],
+                    },
+                ),
+            ],
+        );
+        conn.execute(
+            "INSERT INTO database2(collection, key, data, metadata) VALUES (?1, ?2, ?3, X'')",
+            rusqlite::params![PLAYLISTS, "U-1", enc(p_with_parent)],
+        )
+        .unwrap();
+        let p_no_parent = obj(
+            "ADCMediaItemPlaylist",
+            vec![
+                ("uuid", Value::Str("U-2".into())),
+                ("name", Value::Str("Unlisted No Parent".into())),
+                ("type", Value::int(1)),
+                (
+                    "itemUUIDs",
+                    Value::Array {
+                        tag: 0x0c,
+                        items: vec![],
+                    },
+                ),
+            ],
+        );
+        conn.execute(
+            "INSERT INTO database2(collection, key, data, metadata) VALUES (?1, ?2, ?3, X'')",
+            rusqlite::params![PLAYLISTS, "U-2", enc(p_no_parent)],
+        )
+        .unwrap();
+    }
+
+    let before = read_path(&db, Default::default()).unwrap();
+    let idx = before.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none(), "{:?}", idx.problem);
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(before.snapshot.listed("P-orig"));
+    assert!(!before.snapshot.listed("U-1"));
+    assert!(!before.snapshot.listed("U-2"));
+    assert!(before.snapshot.playlists["U-1"].is_writable());
+    assert!(before.snapshot.playlists["U-2"].is_writable());
+
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    apply_ops(
+        &setup(d.path(), &db, &probe, &caps),
+        &[
+            op(
+                Action::RepairPlaylist {
+                    playlist_native_id: "U-1".into(),
+                    canonical: uuid::Uuid::from_u128(201),
+                    expected_name: "Unlisted With Extra".into(),
+                    expected_entries: vec!["b2".into()],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+            op(
+                Action::RepairPlaylist {
+                    playlist_native_id: "U-2".into(),
+                    canonical: uuid::Uuid::from_u128(202),
+                    expected_name: "Unlisted No Parent".into(),
+                    expected_entries: vec![],
+                },
+                vec![Capability::CreatePlaylist, Capability::WritePlaylistEntries],
+            ),
+        ],
+    )
+    .unwrap();
+
+    let after = read_path(&db, Default::default()).unwrap();
+    let idx = after.snapshot.playlist_index.as_ref().unwrap();
+    assert!(idx.problem.is_none());
+    assert!(idx.unlisted.is_empty(), "{:?}", idx.unlisted);
+    assert!(idx.inconsistent.is_empty(), "{:?}", idx.inconsistent);
+    assert!(after.snapshot.listed("P-orig"));
+    assert!(after.snapshot.listed("U-1"));
+    assert!(after.snapshot.listed("U-2"));
+    assert_eq!(
+        after.facts.raw_parent.get("U-2").map(String::as_str),
+        Some(twolibrary_djay::index::ROOT),
+        "missing parentUUID healed during repair"
     );
 }

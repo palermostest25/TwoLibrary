@@ -142,6 +142,7 @@ fn op(action: Action, requires: Vec<Capability>) -> Op {
         action,
         depends_on: vec![],
         reason: "test".into(),
+        label: String::new(),
     }
 }
 
@@ -276,4 +277,86 @@ fn gated_cue_and_playlist_writes() {
         apply_ops(&setup(&caps), &[create]),
         Err(RbWriteError::Unsupported(..))
     ));
+}
+
+#[test]
+fn track_no_gaps_are_writable_but_duplicates_are_read_only() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("master.db");
+    make(&p, None);
+    {
+        let c = Connection::open(&p).unwrap();
+        // Playlist with a gap in TrackNo (1, 2, 5): very common after deleting a track in rekordbox.
+        c.execute(
+            "INSERT INTO djmdPlaylist(ID, Seq, Name, Attribute, ParentID, created_at, updated_at) VALUES ('910', 3, 'Gapped', 0, 'root', ?1, ?1)",
+            [T],
+        )
+        .unwrap();
+        for (id, t, no) in [("10", "11", 1), ("11", "12", 2), ("12", "13", 5)] {
+            c.execute(
+                "INSERT INTO djmdSongPlaylist(ID, PlaylistID, ContentID, TrackNo, created_at, updated_at) VALUES (?1, '910', ?2, ?3, ?4, ?4)",
+                params![id, t, no, T],
+            )
+            .unwrap();
+        }
+        // Playlist with duplicate TrackNo (1, 1): genuinely ambiguous ordering, must stay read-only.
+        c.execute(
+            "INSERT INTO djmdPlaylist(ID, Seq, Name, Attribute, ParentID, created_at, updated_at) VALUES ('911', 4, 'DupNo', 0, 'root', ?1, ?1)",
+            [T],
+        )
+        .unwrap();
+        for (id, t, no) in [("20", "11", 1), ("21", "12", 1)] {
+            c.execute(
+                "INSERT INTO djmdSongPlaylist(ID, PlaylistID, ContentID, TrackNo, created_at, updated_at) VALUES (?1, '911', ?2, ?3, ?4, ?4)",
+                params![id, t, no, T],
+            )
+            .unwrap();
+        }
+    }
+
+    let snap = read_library(&p, None).unwrap();
+    assert!(
+        snap.playlists["910"].is_writable(),
+        "gaps in TrackNo must stay writable: {:?}",
+        snap.playlists["910"].read_only_reason
+    );
+    assert!(
+        !snap.playlists["911"].is_writable(),
+        "duplicate TrackNo must stay read-only"
+    );
+
+    // Updating the gapped playlist works and renumbers TrackNo cleanly to 1..=N.
+    let probe = FixedProbe {
+        rekordbox: Ok(false),
+        djay: Ok(false),
+    };
+    let caps = all();
+    apply_ops(
+        &RbWriteSetup {
+            db_path: &p,
+            key: None,
+            probe: &probe,
+            backup_root: d.path(),
+            journal_dir: d.path(),
+            plan_id: "gap",
+            capabilities: &caps,
+        },
+        &[op(
+            Action::SetPlaylistEntries {
+                playlist_native_id: "910".into(),
+                canonical: uuid::Uuid::nil(),
+                expected: vec!["11".into(), "12".into(), "13".into()],
+                desired: vec!["13".into(), "11".into()],
+            },
+            vec![Capability::WritePlaylistEntries],
+        )],
+    )
+    .unwrap();
+    let after = read_library(&p, None).unwrap();
+    let tracks: Vec<&str> = after.playlists["910"]
+        .entries
+        .iter()
+        .map(|e| e.track_native_id.as_str())
+        .collect();
+    assert_eq!(tracks, ["13", "11"]);
 }
