@@ -558,7 +558,7 @@ struct SyncSettingsCard: View {
             }
             .frame(width: 165, alignment: .leading)
             Segmented(value: value, choices: choices, set: set)
-                .frame(maxWidth: 560)
+                .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 0)
         }
     }

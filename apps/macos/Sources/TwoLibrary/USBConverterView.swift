@@ -32,9 +32,9 @@ struct USBConverterView: View {
                     Text("Plug in a USB stick exported from djay Pro.").font(.callout).foregroundStyle(.secondary).padding(12)
                 }
             }
-            .frame(minWidth: 220, idealWidth: 250, maxWidth: 320)
+            .frame(minWidth: 185, idealWidth: 210, maxWidth: 260)
 
-            detail.frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            detail.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
         .confirmationDialog("Convert this stick for older players?", isPresented: $confirm) {
             Button("Convert") { Task { await model.convert() } }
@@ -90,10 +90,10 @@ struct USBConverterView: View {
                 }
             }
             Spacer()
-            HStack {
+            HStack(spacing: 8) {
                 Button("Verify") { Task { await model.verify() } }.secondaryAction().disabled(!v.has_legacy)
                 Button("Eject") { Task { await model.eject() } }.secondaryAction()
-                Button { confirm = true } label: { Text(model.usbPlan?.action == "up_to_date" ? "Up to date" : "Convert for XDJ-RR") .frame(minWidth: 80) }
+                Button { confirm = true } label: { Text(model.usbPlan?.action == "up_to_date" ? "Up to date" : "Convert") }
                     .primaryAction()
                     .disabled(model.usbPlan?.action != "write" || model.busy != nil)
                     .keyboardShortcut(.defaultAction)
@@ -160,19 +160,19 @@ struct USBConverterView: View {
             Table(p.tracks) {
                 TableColumn("Title", value: \.title)
                 TableColumn("Artist", value: \.artist)
-                TableColumn("BPM") { Text($0.bpm).monospacedDigit() }.width(60)
-                TableColumn("Length") { Text($0.length).monospacedDigit() }.width(55)
-                TableColumn("Hot cues") { t in
-                    Text(t.hot_cues_extended > t.hot_cues_legacy ? "\(t.hot_cues_legacy) of \(t.hot_cues_extended)" : "\(t.hot_cues_legacy)")
+                TableColumn("BPM") { Text($0.bpm).monospacedDigit() }.width(54)
+                TableColumn("Length") { Text($0.length).monospacedDigit() }.width(48)
+                TableColumn("Cues") { t in
+                    Text(t.hot_cues_extended > t.hot_cues_legacy ? "\(t.hot_cues_legacy)/\(t.hot_cues_extended)" : "\(t.hot_cues_legacy)")
                         .foregroundStyle(t.hot_cues_extended > t.hot_cues_legacy ? Color.orange : Color.primary)
-                }.width(70)
-                TableColumn("Memory") { Text("\($0.memory_cues)") }.width(60)
-                TableColumn("Analysis") { t in
+                }.width(46)
+                TableColumn("Mem") { Text("\($0.memory_cues)") }.width(40)
+                TableColumn("OK") { t in
                     Image(systemName: t.analysis_ok ? "checkmark.circle.fill" : "xmark.circle").foregroundStyle(t.analysis_ok ? .green : .red)
-                }.width(60)
+                }.width(36)
             }
             .frame(height: min(360, CGFloat(p.tracks.count) * 24 + 34))
-            Text("“2 of 3” hot cues: the stick’s basic analysis only carries the first ones; older players show those.").font(.caption).foregroundStyle(.secondary)
+            Text("“2/3” cues: the stick’s basic analysis only carries the first ones; older players show those.").font(.caption).foregroundStyle(.secondary)
         }
         Text("Experimental: no physical XDJ-RR test has been recorded yet. Try the stick on the player before relying on it at a gig.")
             .font(.caption).foregroundStyle(.secondary)

@@ -33,7 +33,7 @@ public sealed partial class MainWindow : Window
         };
         // Closing the window keeps the agent in the notification area.
         AppWindow.Closing += (s, e) => { if (!_quitting) { e.Cancel = true; AppWindow.Hide(); } };
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 780));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1000, 700));
         var start = Environment.GetEnvironmentVariable("TWOLIBRARY_START_PANE");
         _ = InitAsync(start);
     }
